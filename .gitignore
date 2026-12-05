@@ -1,0 +1,28 @@
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Node.js
+node_modules/
+dist/
+build/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Database dumps & backups
+*.sql.bak
+*.dump
+*.log
+mysql_data/
+
+# IDEs & OS
+.vscode/
+.idea/
+.antigravity/cache/
+.DS_Store
+Thumbs.db

@@ -1,1 +1,40 @@
-# sql-project
+# Temporal Engine — Universal Audit, Time-Travel & Git-Style Branching for MySQL 8.0+
+
+## 1. Vision & Problem Statement
+Vanilla MySQL 8.0+ does not natively support SQL:2011 system-versioned temporal tables, tamper-evident cryptographic audit chains, or Git-style data branching and merging. Most teams solve this by cramming history logic into application ORMs, which can be bypassed by direct SQL queries and must be rebuilt from scratch for every new database.
+
+**The Vision:** Build a standalone, plug-and-play relational engine (`temporal_engine`) natively inside **MySQL 8.0+** that attaches to **any existing or future database** on the server—giving clean, unmodified user tables immutable history, microsecond time-travel queries, cryptographic tamper detection, and parallel branching with 3-way merge conflict resolution.
+
+## 2. Primary Showcase Domain & Reusability Proof
+* **Primary Domain (`rx_audit_db`):** A Medical / Regulatory Compliance Prescription Audit System (`patients`, `doctors`, `prescriptions`) where overwriting or physically deleting historical prescription records is strictly forbidden.
+* **Reusability Proof (`demo_inventory_db`):** A completely unrelated database attached with a single CLI command to prove the engine requires zero schema changes on target databases.
+
+## 3. Core Capabilities
+* **Plug-and-Play Attachment (`INFORMATION_SCHEMA` Codegen):** Target tables stay completely clean—no `branch_id`, `valid_from`, or audit columns added. The only requirement is a single-column primary key. Running `python attach_table.py <db_name> <table_name>` queries `temporal_engine.sp_generate_attach_sql` and automatically installs `AFTER INSERT`, `AFTER UPDATE`, and `AFTER DELETE` JSON-snapshot triggers.
+* **Immutable Append-Only Ledger & Cryptographic Hash Chain:** Every write across any attached database is captured in `temporal_engine.audit_ledger` as a JSON snapshot. `BEFORE UPDATE` and `BEFORE DELETE` triggers raise `SIGNAL SQLSTATE '45000'` to physically block tampering. Each database maintains its own independent SHA-256 hash chain (`prev_row_hash` -> `row_hash`), verified row-by-row via a cursor-based procedure (`sp_verify_audit_chain`).
+* **Point-in-Time ("Time-Travel") Queries:** Reconstruct the exact state of any attached table on any branch at any past microsecond (`DATETIME(6)`) using a Recursive CTE (`branch_lineage`) + `ROW_NUMBER()` without duplicating data or mutating live state. Half-open validity intervals `[valid_from, valid_to)` are exposed dynamically through the `v_audit_timeline` view using MySQL 8.0 `LEAD()`.
+* **Git-Style Branching, Diffs & 3-Way Merges:** Create lightweight parallel branches (e.g., `draft_revision` off `main`) storing only JSON deltas. Compare branches side-by-side via stored procedures and merge changes inside `START TRANSACTION` with `SELECT ... FOR UPDATE`. True 3-way conflict detection flags rows modified in both source and target after `base_timestamp`, stages them in `merge_conflicts`, and rolls back cleanly until explicitly resolved.
+
+## 4. Database-First Architecture & MySQL 8.0 Design Decisions
+* **80%+ Database Layer Logic:** Triggers, stored procedures, Recursive CTEs, window functions, cursors, and ACID transactions live inside `temporal_engine`.
+* **Thin, ORM-Free Application Layer:** The backend executes raw parameterized `CALL temporal_engine.sp_...()` statements only. The UI prioritizes functional verification (Database/Table Selector, Live/Branch Editor, Time-Travel Picker, Branch Diff & Merge, Audit Hash Verifier) over visual polish.
+* **Engineered Around Hard MySQL 8.0 Constraints:**
+  * *Error 1442 (Mutating Table Restriction):* Avoided by keeping `audit_ledger` strictly append-only and never modifying a table inside its own trigger.
+  * *Error 1295 (`CREATE TRIGGER` forbidden in prepared statements):* Solved cleanly via `sp_generate_attach_sql` (SQL metadata generation) + `attach_table.py` (DDL execution wrapper).
+  * *`AUTO_INCREMENT` Timing:* `NEW.ledger_id` is excluded from `BEFORE INSERT` SHA-256 hashing because auto-increment IDs are `0` prior to insert.
+
+## 5. Repository Structure & Team Ownership
+To avoid merge conflicts, contributors and AI agents must stay strictly within assigned file boundaries:
+
+| Member | Role | Owned Files |
+| :--- | :--- | :--- |
+| **Tarun** | Temporal & Immutability Engine | `.gitignore`, `01_engine_schema.sql`, `02_engine_triggers_hash.sql`, `03_engine_time_travel_attach.sql`, `attach_table.py` |
+| **Farhan** | Branching, Diff & 3-Way Merge Engine | `04_branch_sps.sql`, `05_diff_merge_sps.sql` |
+| **Gowtham** | Seed Data, Thin API, Functional UI & QA | `06_seed.sql`, `test_suite.sql`, `backend/`, `frontend/` |
+
+## 6. Strict Guardrails for AI Agents & Contributors
+1. **Strict MySQL 8.0+ (InnoDB) Dialect Only:** Never use PostgreSQL or MariaDB syntax (no `FULL OUTER JOIN`, no `RETURNING`, no dynamic SQL inside triggers).
+2. **Zero Business Logic in Backend/Frontend:** Never introduce an ORM. Never compute diffs, merge conflicts, time-travel filtering, or SHA-256 hashes in JS/Python—every operation must execute inside `temporal_engine` stored procedures.
+3. **Zero Schema Pollution on Target DBs:** Never add `branch_id`, `valid_from`, `valid_to`, or soft-delete columns to `rx_audit_db` or any other target database.
+4. **Hash Formula Parity:** The `SHA2(CONCAT_WS('|', ...), 256)` payload order and `DATETIME(6)` formatting in `trg_ledger_before_insert` and `sp_verify_audit_chain` must remain identical character-for-character.
+5. **Respect File Ownership:** Do not edit another teammate's SQL or application files without explicit instruction.
