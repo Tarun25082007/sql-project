@@ -427,6 +427,7 @@ table {
 caption {
   position: sticky;
   inset-inline-start: 0;
+  inline-size: 100cqi;
   text-align: start;
   padding: 0.55rem 0.75rem;
   font-weight: 600;
