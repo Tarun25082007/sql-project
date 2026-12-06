@@ -203,7 +203,12 @@ h3, h4, h5 {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 0.9rem;
-  align-items: end;
+  align-items: start;
+}
+
+.selector-actions {
+  align-self: center;
+  padding-block-start: 1.55rem;
 }
 
 .inline-form {
@@ -465,12 +470,20 @@ tbody tr:hover th {
 
 .row-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.json-cell {
+  max-inline-size: 38ch;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 @container (width < 600px) {
   .table-wrapper table,
+  .table-wrapper caption,
   .table-wrapper thead,
   .table-wrapper tbody,
   .table-wrapper tr,
@@ -575,6 +588,66 @@ tbody tr:hover th {
   border-color: var(--danger);
   background: var(--danger-bg);
   color: var(--danger);
+}
+
+.snapshot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+}
+
+.snapshot-card {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.75rem;
+  min-inline-size: 0;
+}
+
+.snapshot-card h2 {
+  margin: 0 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.snapshot-card pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-block-size: 180px;
+  overflow: auto;
+}
+
+.choice-fieldset {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.65rem 0.9rem;
+  margin: 0;
+}
+
+.choice-fieldset legend {
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding-inline: 0.35rem;
+}
+
+.radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.radio-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.radio-opt input[type="radio"] {
+  inline-size: auto;
+  min-block-size: 20px;
+  accent-color: var(--accent);
 }
 
 /* Native <dialog> Modals */

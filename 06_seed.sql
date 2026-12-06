@@ -213,82 +213,109 @@ VALUES ('demo_inventory_db', 'items', CAST(OLD.item_id AS CHAR), COALESCE(NULLIF
 DELIMITER ;
 
 -- ----------------------------------------------------------------------------
--- 5. Seed Realistic Multi-Step Temporal History
+-- 5. Seed Realistic Multi-Step Temporal History (Idempotent)
 -- ----------------------------------------------------------------------------
-SET @temporal_branch = 'main';
-SET @temporal_actor  = 'seed_registrar';
+DROP PROCEDURE IF EXISTS temporal_engine._sp_run_demo_seed;
 
--- 5a. Initial rx_audit_db entities
-INSERT INTO rx_audit_db.patients (full_name, date_of_birth, allergies) VALUES
-  ('Ananya Sharma',   '1988-04-12', 'Penicillin'),
-  ('Vikram Nair',     '1975-09-23', NULL),
-  ('Meera Krishnan',  '1994-01-30', 'Sulfa drugs'),
-  ('Rohan Deshmukh',  '1962-11-05', 'Aspirin');
+DELIMITER //
 
-INSERT INTO rx_audit_db.doctors (full_name, license_no, specialty) VALUES
-  ('Dr. Kavita Rao',    'MED-IN-4012', 'Internal Medicine'),
-  ('Dr. Siddharth Sen', 'MED-IN-7731', 'Cardiology'),
-  ('Dr. Priya Menon',   'MED-IN-5589', 'Pulmonology');
+CREATE PROCEDURE temporal_engine._sp_run_demo_seed()
+BEGIN
+  DECLARE v_rx_count INT DEFAULT 0;
+  DECLARE v_inv_count INT DEFAULT 0;
 
-SET @temporal_actor = 'dr_kavita_rao';
-INSERT INTO rx_audit_db.prescriptions (patient_id, doctor_id, drug_name, dosage, frequency, status, notes) VALUES
-  (1, 1, 'Azithromycin',  '500mg', 'Once daily for 5 days', 'ACTIVE', 'Avoid beta-lactams due to allergy'),
-  (2, 2, 'Atorvastatin',  '20mg',  'Once nightly',          'ACTIVE', 'Baseline lipid panel ordered'),
-  (3, 3, 'Budesonide',    '200mcg','Twice daily inhaler',   'ACTIVE', 'Rinse mouth after use'),
-  (4, 2, 'Clopidogrel',   '75mg',  'Once daily',            'DRAFT',  'Temporary entry pending ECG review');
+  SELECT COUNT(*) INTO v_rx_count FROM rx_audit_db.patients;
+  SELECT COUNT(*) INTO v_inv_count FROM demo_inventory_db.warehouses;
 
--- 5b. Initial demo_inventory_db entities
-SET @temporal_actor = 'inv_manager';
-INSERT INTO demo_inventory_db.warehouses (code, location) VALUES
-  ('BLR-CENTRAL', 'Bengaluru Logistics Hub'),
-  ('HYD-NORTH',   'Hyderabad Pharma Depot');
+  SET @temporal_branch = 'main';
 
-INSERT INTO demo_inventory_db.items (warehouse_id, sku, item_name, stock, unit_price) VALUES
-  (1, 'MED-AZI-500', 'Azithromycin 500mg Box',  150, 14.50),
-  (1, 'MED-ATO-020', 'Atorvastatin 20mg Strip', 300,  9.25),
-  (2, 'DEV-INH-200', 'Budesonide Inhaler 200',   80, 28.00),
-  (2, 'TMP-OBS-001', 'Discontinued Sample Pack', 25,  1.00);
+  IF v_rx_count = 0 THEN
+    SET @temporal_actor = 'seed_registrar';
+    INSERT INTO rx_audit_db.patients (full_name, date_of_birth, allergies) VALUES
+      ('Ananya Sharma',   '1988-04-12', 'Penicillin'),
+      ('Vikram Nair',     '1975-09-23', NULL),
+      ('Meera Krishnan',  '1994-01-30', 'Sulfa drugs'),
+      ('Rohan Deshmukh',  '1962-11-05', 'Aspirin');
 
--- Separate microsecond timestamps for clean time-travel intervals
-DO SLEEP(0.06);
+    INSERT INTO rx_audit_db.doctors (full_name, license_no, specialty) VALUES
+      ('Dr. Kavita Rao',    'MED-IN-4012', 'Internal Medicine'),
+      ('Dr. Siddharth Sen', 'MED-IN-7731', 'Cardiology'),
+      ('Dr. Priya Menon',   'MED-IN-5589', 'Pulmonology');
 
--- 5c. Subsequent Clinical & Stock Revisions (creates branch point & UPDATE ledger rows)
-SET @temporal_actor = 'dr_siddharth_sen';
-UPDATE rx_audit_db.prescriptions
-   SET dosage = '40mg',
-       notes  = 'Titrated up after follow-up LDL result'
- WHERE drug_name = 'Atorvastatin' AND patient_id = 2;
+    SET @temporal_actor = 'dr_kavita_rao';
+    INSERT INTO rx_audit_db.prescriptions (patient_id, doctor_id, drug_name, dosage, frequency, status, notes) VALUES
+      (1, 1, 'Azithromycin',  '500mg', 'Once daily for 5 days', 'ACTIVE', 'Avoid beta-lactams due to allergy'),
+      (2, 2, 'Atorvastatin',  '20mg',  'Once nightly',          'ACTIVE', 'Baseline lipid panel ordered'),
+      (3, 3, 'Budesonide',    '200mcg','Twice daily inhaler',   'ACTIVE', 'Rinse mouth after use'),
+      (4, 2, 'Clopidogrel',   '75mg',  'Once daily',            'DRAFT',  'Temporary entry pending ECG review');
+  END IF;
 
-SET @temporal_actor = 'warehouse_ops';
-UPDATE demo_inventory_db.items
-   SET stock = 115
- WHERE sku = 'MED-AZI-500';
+  IF v_inv_count = 0 THEN
+    SET @temporal_actor = 'inv_manager';
+    INSERT INTO demo_inventory_db.warehouses (code, location) VALUES
+      ('BLR-CENTRAL', 'Bengaluru Logistics Hub'),
+      ('HYD-NORTH',   'Hyderabad Pharma Depot');
 
-DO SLEEP(0.06);
+    INSERT INTO demo_inventory_db.items (warehouse_id, sku, item_name, stock, unit_price) VALUES
+      (1, 'MED-AZI-500', 'Azithromycin 500mg Box',  150, 14.50),
+      (1, 'MED-ATO-020', 'Atorvastatin 20mg Strip', 300,  9.25),
+      (2, 'DEV-INH-200', 'Budesonide Inhaler 200',   80, 28.00),
+      (2, 'TMP-OBS-001', 'Discontinued Sample Pack', 25,  1.00);
+  END IF;
 
--- Create a sample review branch off main at this historical cutover point
-INSERT IGNORE INTO temporal_engine.branches (
-  db_name, branch_id, parent_branch_id, base_timestamp, status, created_by
-) VALUES (
-  'rx_audit_db', 'clinical_review', 'main', CURRENT_TIMESTAMP(6), 'ACTIVE', 'dr_kavita_rao'
-);
+  IF v_rx_count = 0 OR v_inv_count = 0 THEN
+    -- Separate microsecond timestamps for clean time-travel intervals
+    DO SLEEP(0.06);
 
-DO SLEEP(0.06);
+    IF v_rx_count = 0 THEN
+      SET @temporal_actor = 'dr_siddharth_sen';
+      UPDATE rx_audit_db.prescriptions
+         SET dosage = '40mg',
+             notes  = 'Titrated up after follow-up LDL result'
+       WHERE drug_name = 'Atorvastatin' AND patient_id = 2;
+    END IF;
 
--- 5d. Post-branch writes on main (dispensing + soft-free physical DELETE captured in ledger)
-SET @temporal_actor = 'pharmacist_gowtham';
-UPDATE rx_audit_db.prescriptions
-   SET status = 'DISPENSED',
-       notes  = 'Dispensed 5-day course; patient counselled'
- WHERE drug_name = 'Azithromycin' AND patient_id = 1;
+    IF v_inv_count = 0 THEN
+      SET @temporal_actor = 'warehouse_ops';
+      UPDATE demo_inventory_db.items
+         SET stock = 115
+       WHERE sku = 'MED-AZI-500';
+    END IF;
 
-DELETE FROM rx_audit_db.prescriptions
- WHERE drug_name = 'Clopidogrel' AND patient_id = 4;
+    DO SLEEP(0.06);
 
-SET @temporal_actor = 'warehouse_auditor';
-DELETE FROM demo_inventory_db.items
- WHERE sku = 'TMP-OBS-001';
+    -- Create a sample review branch off main at this historical cutover point
+    INSERT IGNORE INTO temporal_engine.branches (
+      db_name, branch_id, parent_branch_id, base_timestamp, status, created_by
+    ) VALUES (
+      'rx_audit_db', 'clinical_review', 'main', CURRENT_TIMESTAMP(6), 'ACTIVE', 'dr_kavita_rao'
+    );
 
--- Reset session attribution variables
-SET @temporal_actor  = NULL;
-SET @temporal_branch = NULL;
+    DO SLEEP(0.06);
+
+    IF v_rx_count = 0 THEN
+      SET @temporal_actor = 'pharmacist_gowtham';
+      UPDATE rx_audit_db.prescriptions
+         SET status = 'DISPENSED',
+             notes  = 'Dispensed 5-day course; patient counselled'
+       WHERE drug_name = 'Azithromycin' AND patient_id = 1;
+
+      DELETE FROM rx_audit_db.prescriptions
+       WHERE drug_name = 'Clopidogrel' AND patient_id = 4;
+    END IF;
+
+    IF v_inv_count = 0 THEN
+      SET @temporal_actor = 'warehouse_auditor';
+      DELETE FROM demo_inventory_db.items
+       WHERE sku = 'TMP-OBS-001';
+    END IF;
+  END IF;
+
+  SET @temporal_actor  = NULL;
+  SET @temporal_branch = NULL;
+END //
+
+DELIMITER ;
+
+CALL temporal_engine._sp_run_demo_seed();
+DROP PROCEDURE IF EXISTS temporal_engine._sp_run_demo_seed;

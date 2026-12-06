@@ -54,6 +54,44 @@ def get_connection():
     return get_pool().get_connection()
 
 
+def execute_sql_script(cursor, sql_path: Path) -> list[list[tuple]]:
+    """Execute a MySQL script supporting DELIMITER directives and return result sets."""
+    delimiter = ";"
+    buffer: list[str] = []
+    results: list[list[tuple]] = []
+
+    for raw_line in sql_path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        if stripped.upper().startswith("DELIMITER "):
+            delimiter = stripped.split(None, 1)[1].strip()
+            continue
+
+        buffer.append(raw_line)
+        joined = "\n".join(buffer)
+        if joined.rstrip().endswith(delimiter):
+            stmt = joined.rstrip()[: -len(delimiter)].strip()
+            buffer.clear()
+            if stmt:
+                cursor.execute(stmt)
+                if cursor.with_rows:
+                    results.append(cursor.fetchall())
+                while cursor.nextset():
+                    if cursor.with_rows:
+                        results.append(cursor.fetchall())
+
+    leftover = "\n".join(buffer).strip()
+    if leftover:
+        cursor.execute(leftover)
+        if cursor.with_rows:
+            results.append(cursor.fetchall())
+        while cursor.nextset():
+            if cursor.with_rows:
+                results.append(cursor.fetchall())
+    return results
+
+
 def quote_ident(identifier: str) -> str:
     """Quote a validated SQL identifier safely with backticks."""
     return "`" + identifier.replace("`", "``") + "`"

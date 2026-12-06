@@ -12,6 +12,7 @@
     branches: [],
     pendingDeletePk: null,
     editingPk: null,
+    activeConflict: null,
   };
 
   const els = {
@@ -68,6 +69,17 @@
     timelineSubtitle: document.getElementById("timeline-subtitle"),
     timelineTable: document.getElementById("timeline-table"),
     timelineDialogClose: document.getElementById("timeline-dialog-close"),
+    conflictDialog: document.getElementById("conflict-dialog"),
+    conflictDialogSubtitle: document.getElementById("conflict-dialog-subtitle"),
+    conflictSnapBase: document.getElementById("conflict-snap-base"),
+    conflictSnapSource: document.getElementById("conflict-snap-source"),
+    conflictSnapTarget: document.getElementById("conflict-snap-target"),
+    conflictManualWrap: document.getElementById("conflict-manual-wrap"),
+    conflictManualJson: document.getElementById("conflict-manual-json"),
+    conflictDialogForm: document.getElementById("conflict-dialog-form"),
+    conflictDialogError: document.getElementById("conflict-dialog-error"),
+    conflictDialogClose: document.getElementById("conflict-dialog-close"),
+    conflictDialogCancel: document.getElementById("conflict-dialog-cancel"),
   };
 
   function announce(message, kind = "polite") {
@@ -286,6 +298,7 @@
 
     const tbody = els.branchesTable.querySelector("tbody");
     tbody.innerHTML = "";
+    const canClose = Boolean(state.health?.capabilities?.branch_close);
     for (const b of state.branches) {
       const tr = document.createElement("tr");
       tr.appendChild(createCell("th", b.branch_id, "mono", "Branch"));
@@ -293,7 +306,37 @@
       tr.appendChild(createCell("td", b.base_timestamp, "mono", "Base Timestamp"));
       tr.appendChild(createCell("td", b.status, "", "Status"));
       tr.appendChild(createCell("td", b.created_by || "—", "", "Created By"));
+
+      const tdAct = document.createElement("td");
+      tdAct.dataset.label = "Action";
+      if (canClose && b.branch_id !== "main" && b.status === "ACTIVE") {
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "btn btn-secondary btn-sm";
+        closeBtn.textContent = "Close";
+        closeBtn.setAttribute("aria-label", `Close branch ${b.branch_id}`);
+        closeBtn.addEventListener("click", () => closeBranch(b.branch_id));
+        tdAct.appendChild(closeBtn);
+      } else {
+        tdAct.textContent = "—";
+      }
+      tr.appendChild(tdAct);
       tbody.appendChild(tr);
+    }
+  }
+
+  async function closeBranch(branchId) {
+    try {
+      clearBanner();
+      await api("/api/branches/close", {
+        method: "POST",
+        body: JSON.stringify({ db_name: state.dbName, branch_id: branchId }),
+      });
+      if (state.branchId === branchId) state.branchId = "main";
+      await refreshAll();
+      announce(`Branch '${branchId}' marked CLOSED.`, "ok");
+    } catch (err) {
+      announce(err.message, "error");
     }
   }
 
@@ -437,7 +480,7 @@
       tr.appendChild(opTd);
       tr.appendChild(createCell("td", escapeText(r.acted_by), "", "acted_by"));
       tr.appendChild(createCell("td", escapeText(r.valid_from), "mono", "valid_from"));
-      tr.appendChild(createCell("td", escapeText(r.row_data), "mono", "row_data"));
+      tr.appendChild(createCell("td", escapeText(r.row_data), "mono json-cell", "row_data"));
       tbody.appendChild(tr);
     }
     announce(`Time-travel returned ${rows.length} rows.`);
@@ -493,13 +536,15 @@
       tr.appendChild(createCell("td", e.valid_from, "mono", "Valid From"));
       tr.appendChild(createCell("td", `${String(e.prev_row_hash).slice(0, 12)}…`, "mono", "Prev Hash"));
       tr.appendChild(createCell("td", `${String(e.row_hash).slice(0, 12)}…`, "mono", "Row Hash"));
-      tr.appendChild(createCell("td", escapeText(e.row_data), "mono", "Row Data"));
+      tr.appendChild(createCell("td", escapeText(e.row_data), "mono json-cell", "Row Data"));
       tbody.appendChild(tr);
     }
   }
 
   async function verifyChain() {
     if (!state.dbName) return;
+    delete els.verifyResultBox.dataset.status;
+    els.verifyResultBox.textContent = `Verifying ${state.dbName} hash chain...`;
     const res = await api(`/api/verify-chain?db=${encodeURIComponent(state.dbName)}`);
     els.verifyResultBox.dataset.status = res.chain_status || "VALID";
     els.verifyResultBox.innerHTML = "";
@@ -544,14 +589,12 @@
       const tdAct = document.createElement("td");
       tdAct.dataset.label = "Action";
       if (c.status === "OPEN") {
-        for (const choice of ["SOURCE", "TARGET"]) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "btn btn-secondary btn-sm";
-          b.textContent = `Use ${choice}`;
-          b.addEventListener("click", () => resolveConflict(c.conflict_id, choice));
-          tdAct.appendChild(b);
-        }
+        const inspectBtn = document.createElement("button");
+        inspectBtn.type = "button";
+        inspectBtn.className = "btn btn-primary btn-sm";
+        inspectBtn.textContent = "Inspect / Resolve";
+        inspectBtn.addEventListener("click", () => openConflictModal(c));
+        tdAct.appendChild(inspectBtn);
       } else {
         tdAct.textContent = c.resolution_choice || "RESOLVED";
       }
@@ -560,22 +603,34 @@
     }
   }
 
-  async function resolveConflict(conflictId, choice) {
-    try {
-      clearBanner();
-      await api("/api/conflicts/resolve", {
-        method: "POST",
-        body: JSON.stringify({
-          conflict_id: conflictId,
-          resolution_choice: choice,
-          actor: els.inputActor.value.trim(),
-        }),
-      });
-      await refreshAll();
-      announce(`Conflict #${conflictId} resolved with ${choice}.`, "ok");
-    } catch (err) {
-      announce(err.message, "error");
-    }
+  function openConflictModal(conflict) {
+    state.activeConflict = conflict;
+    els.conflictDialogSubtitle.textContent =
+      `Conflict #${conflict.conflict_id} • ${conflict.db_name}.${conflict.table_name} (PK=${conflict.entity_pk}) • ${conflict.source_branch} → ${conflict.target_branch}`;
+    els.conflictSnapBase.textContent = JSON.stringify(conflict.base_snapshot, null, 2);
+    els.conflictSnapSource.textContent = JSON.stringify(conflict.source_snapshot, null, 2);
+    els.conflictSnapTarget.textContent = JSON.stringify(conflict.target_snapshot, null, 2);
+    const seedManual = conflict.source_snapshot || conflict.target_snapshot || conflict.base_snapshot || {};
+    els.conflictManualJson.value = JSON.stringify(seedManual, null, 2);
+    const firstRadio = els.conflictDialogForm.querySelector('input[name="resolution_choice"][value="SOURCE"]');
+    if (firstRadio) firstRadio.checked = true;
+    els.conflictManualWrap.hidden = true;
+    els.conflictDialogError.hidden = true;
+    els.conflictDialog.showModal();
+  }
+
+  async function resolveConflict(conflictId, choice, manualSnapshot = null) {
+    await api("/api/conflicts/resolve", {
+      method: "POST",
+      body: JSON.stringify({
+        conflict_id: conflictId,
+        resolution_choice: choice,
+        manual_snapshot: manualSnapshot,
+        actor: els.inputActor.value.trim(),
+      }),
+    });
+    await refreshAll();
+    announce(`Conflict #${conflictId} resolved with ${choice}. Re-run Merge Branches to finalize.`, "ok");
   }
 
   // Modals
@@ -603,7 +658,17 @@
       const input = document.createElement("input");
       input.id = id;
       input.name = col.name;
-      input.type = col.data_type === "date" ? "date" : "text";
+      if (col.data_type === "date") {
+        input.type = "date";
+      } else if (["int", "bigint", "smallint", "tinyint", "mediumint"].includes(col.data_type)) {
+        input.type = "number";
+        input.step = "1";
+      } else if (["decimal", "numeric", "float", "double"].includes(col.data_type)) {
+        input.type = "number";
+        input.step = "any";
+      } else {
+        input.type = "text";
+      }
       if (!col.nullable && col.default === null) {
         input.required = true;
       }
@@ -654,7 +719,7 @@
       tr.appendChild(createCell("td", iv.acted_by, "", "Actor"));
       tr.appendChild(createCell("td", iv.valid_from, "mono", "Valid From"));
       tr.appendChild(createCell("td", iv.valid_to, "mono", "Valid To"));
-      tr.appendChild(createCell("td", escapeText(iv.row_data), "mono", "Row Data"));
+      tr.appendChild(createCell("td", escapeText(iv.row_data), "mono json-cell", "Row Data"));
       tbody.appendChild(tr);
     }
     els.timelineDialog.showModal();
@@ -678,16 +743,18 @@
   els.selectDb.addEventListener("change", async () => {
     state.dbName = els.selectDb.value;
     state.branchId = "main";
+    els.ttTimestamp.value = "";
     populateTableSelect();
     await refreshAll();
   });
 
   els.selectTable.addEventListener("change", async () => {
     state.tableName = els.selectTable.value;
+    els.ttTimestamp.value = "";
     await Promise.all([
       loadEditorRows(),
       loadLedgerAndChips(),
-      runTimeTravel(els.ttTimestamp.value.trim()),
+      runTimeTravel(""),
     ]);
   });
 
@@ -852,6 +919,48 @@
     els.timelineDialog.returnValue = "";
   });
 
+  // Conflict Inspector & Resolution Modal
+  els.conflictDialogClose.addEventListener("click", () => els.conflictDialog.close());
+  els.conflictDialogCancel.addEventListener("click", () => els.conflictDialog.close());
+  els.conflictDialog.addEventListener("close", () => {
+    els.conflictDialog.returnValue = "";
+    state.activeConflict = null;
+  });
+  for (const radio of els.conflictDialogForm.querySelectorAll('input[name="resolution_choice"]')) {
+    radio.addEventListener("change", () => {
+      els.conflictManualWrap.hidden = radio.value !== "MANUAL" || !radio.checked;
+      els.conflictDialogError.hidden = true;
+    });
+  }
+  els.conflictDialogForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!state.activeConflict) return;
+    els.conflictDialogError.hidden = true;
+    const selected = els.conflictDialogForm.querySelector('input[name="resolution_choice"]:checked');
+    const choice = selected ? selected.value : "SOURCE";
+    let manualObj = null;
+    if (choice === "MANUAL") {
+      try {
+        manualObj = JSON.parse(els.conflictManualJson.value);
+        if (!manualObj || typeof manualObj !== "object" || Array.isArray(manualObj)) {
+          throw new Error("Manual snapshot must be a JSON object.");
+        }
+      } catch (parseErr) {
+        els.conflictDialogError.textContent = `Invalid JSON: ${parseErr.message}`;
+        els.conflictDialogError.hidden = false;
+        els.conflictManualJson.focus();
+        return;
+      }
+    }
+    try {
+      const cid = state.activeConflict.conflict_id;
+      els.conflictDialog.close("resolved");
+      await resolveConflict(cid, choice, manualObj);
+    } catch (err) {
+      announce(err.message, "error");
+    }
+  });
+
   // Branch Create / Diff / Merge wiring (calls Farhan's SPs)
   els.newBranchId.addEventListener("blur", () => {
     const ok = els.newBranchId.checkValidity();
@@ -894,10 +1003,46 @@
       const res = await api(
         `/api/diff?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&source=${encodeURIComponent(els.diffSource.value)}&target=${encodeURIComponent(els.diffTarget.value)}`
       );
-      const pre = document.createElement("pre");
-      pre.className = "mono";
-      pre.textContent = JSON.stringify(res.rows, null, 2);
-      els.diffOutput.replaceChildren(pre);
+      const diffRows = res.rows || [];
+      if (!diffRows.length) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "No differences detected between source and target branches.";
+        els.diffOutput.replaceChildren(p);
+        return;
+      }
+
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrapper compact";
+      wrap.tabIndex = 0;
+      wrap.setAttribute("role", "region");
+      wrap.setAttribute("aria-label", "3-way branch diff results");
+
+      const tbl = document.createElement("table");
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      for (const h of ["PK", "Status", "Base Snapshot", "Source Snapshot", "Target Snapshot"]) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = h;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (const r of diffRows) {
+        const tr = document.createElement("tr");
+        tr.appendChild(createCell("th", escapeText(r.entity_pk), "mono", "PK"));
+        tr.appendChild(createCell("td", escapeText(r.diff_status), "mono", "Status"));
+        tr.appendChild(createCell("td", escapeText(r.base_snapshot), "mono", "Base Snapshot"));
+        tr.appendChild(createCell("td", escapeText(r.source_snapshot), "mono", "Source Snapshot"));
+        tr.appendChild(createCell("td", escapeText(r.target_snapshot), "mono", "Target Snapshot"));
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      els.diffOutput.replaceChildren(wrap);
     } catch (err) {
       els.diffOutput.textContent = err.message;
     }
@@ -915,13 +1060,26 @@
           actor: els.inputActor.value.trim() || "web_user",
         }),
       });
-      const pre = document.createElement("pre");
-      pre.className = "mono";
-      pre.textContent = JSON.stringify(res, null, 2);
-      els.diffOutput.replaceChildren(pre);
+      const summary = res.results?.[0]?.[0] || {};
+      const statusText = summary.merge_status || "DONE";
+      const box = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = `Merge Status: ${statusText}`;
+      const info = document.createElement("p");
+      info.className = "muted";
+      info.textContent = `rows_merged=${summary.rows_merged ?? 0}, conflict_count=${summary.conflict_count ?? 0}, base_timestamp=${summary.base_timestamp ?? "—"}`;
+      box.appendChild(strong);
+      box.appendChild(info);
+      els.diffOutput.replaceChildren(box);
       await refreshAll();
+      if (statusText === "CONFLICT") {
+        announce(`Merge stopped with ${summary.conflict_count} conflict(s). Inspect and resolve below.`, "error");
+      } else {
+        announce(`Merged ${els.diffSource.value} into ${els.diffTarget.value}.`, "ok");
+      }
     } catch (err) {
       els.diffOutput.textContent = err.message;
+      announce(err.message, "error");
     }
   });
 

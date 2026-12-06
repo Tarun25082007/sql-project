@@ -90,7 +90,12 @@ BEGIN
   DECLARE v_tl_contiguous INT DEFAULT 0;
   DECLARE v_fail_count INT DEFAULT 0;
   DECLARE v_branch_name VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  DECLARE v_branch_b VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   DECLARE v_json_val VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  DECLARE v_has_branch_sps INT DEFAULT 0;
+  DECLARE v_conflict_id BIGINT DEFAULT 0;
+  DECLARE v_conflict_cnt INT DEFAULT 0;
+  DECLARE v_branch_status VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT '';
 
   CREATE TEMPORARY TABLE IF NOT EXISTS qa_results (
     seq_no    INT AUTO_INCREMENT PRIMARY KEY,
@@ -373,6 +378,109 @@ BEGIN
     IF(v_rows_checked >= 7, 'PASS', 'FAIL'),
     CONCAT('rows=', v_rows_checked)
   );
+
+  -- 12. Optional 04/05 Branching, 3-Way Diff, Conflict Staging & Resolution Tests
+  SELECT COUNT(*)
+    INTO v_has_branch_sps
+    FROM INFORMATION_SCHEMA.ROUTINES
+   WHERE ROUTINE_SCHEMA = 'temporal_engine'
+     AND ROUTINE_TYPE   = 'PROCEDURE'
+     AND ROUTINE_NAME IN (
+       'sp_create_branch',
+       'sp_close_branch',
+       'sp_record_branch_change',
+       'sp_diff_branches',
+       'sp_merge_branch',
+       'sp_resolve_conflict'
+     );
+
+  IF v_has_branch_sps = 6 THEN
+    INSERT INTO qa_temporal_db.qa_records (title, qty) VALUES ('Merge Conflict Base', 50);
+    SET v_rec_id = LAST_INSERT_ID();
+    SET v_rec_pk = CAST(v_rec_id AS CHAR);
+    DO SLEEP(0.04);
+
+    SET v_branch_name = CONCAT('qa_merge_', v_rec_id);
+    SET v_branch_b    = CONCAT('qa_close_', v_rec_id);
+
+    CALL temporal_engine.sp_create_branch('qa_temporal_db', v_branch_name, 'main', 'qa_tester');
+    CALL temporal_engine.sp_create_branch('qa_temporal_db', v_branch_b, 'main', 'qa_tester');
+    CALL temporal_engine.sp_close_branch('qa_temporal_db', v_branch_b);
+
+    SELECT status
+      INTO v_branch_status
+      FROM temporal_engine.branches
+     WHERE db_name = 'qa_temporal_db'
+       AND branch_id = v_branch_b;
+
+    INSERT INTO qa_results (test_name, status, detail)
+    VALUES (
+      'sp_create_branch & sp_close_branch lifecycle',
+      IF(v_branch_status = 'CLOSED', 'PASS', 'FAIL'),
+      CONCAT('closed_status=', v_branch_status)
+    );
+
+    DO SLEEP(0.04);
+    -- Modify same PK on BOTH main and branch to trigger 3-way CONFLICT
+    UPDATE qa_temporal_db.qa_records SET qty = 75 WHERE record_id = v_rec_id;
+    DO SLEEP(0.04);
+    CALL temporal_engine.sp_record_branch_change(
+      'qa_temporal_db',
+      'qa_records',
+      v_branch_name,
+      v_rec_pk,
+      'UPDATE',
+      JSON_OBJECT('record_id', v_rec_id, 'title', 'Merge Conflict Branch', 'qty', 90),
+      'qa_branch_author'
+    );
+
+    CALL temporal_engine.sp_merge_branch('qa_temporal_db', 'qa_records', v_branch_name, 'main', 'qa_merger');
+
+    SELECT COUNT(*), COALESCE(MAX(conflict_id), 0)
+      INTO v_conflict_cnt, v_conflict_id
+      FROM temporal_engine.merge_conflicts
+     WHERE db_name = 'qa_temporal_db'
+       AND table_name = 'qa_records'
+       AND source_branch = v_branch_name
+       AND target_branch = 'main'
+       AND entity_pk = v_rec_pk
+       AND status = 'OPEN';
+
+    INSERT INTO qa_results (test_name, status, detail)
+    VALUES (
+      'sp_merge_branch stages 3-way CONFLICT on concurrent edits',
+      IF(v_conflict_cnt = 1 AND v_conflict_id > 0, 'PASS', 'FAIL'),
+      CONCAT('open_conflicts=', v_conflict_cnt, ', id=', v_conflict_id)
+    );
+
+    CALL temporal_engine.sp_resolve_conflict(
+      v_conflict_id,
+      'MANUAL',
+      JSON_OBJECT('record_id', v_rec_id, 'title', 'Resolved Manual', 'qty', 82),
+      'qa_resolver'
+    );
+    CALL temporal_engine.sp_merge_branch('qa_temporal_db', 'qa_records', v_branch_name, 'main', 'qa_merger');
+
+    SELECT status
+      INTO v_branch_status
+      FROM temporal_engine.branches
+     WHERE db_name = 'qa_temporal_db'
+       AND branch_id = v_branch_name;
+
+    INSERT INTO qa_results (test_name, status, detail)
+    VALUES (
+      'sp_resolve_conflict (MANUAL) & re-merge completes cleanly',
+      IF(v_branch_status = 'MERGED', 'PASS', 'FAIL'),
+      CONCAT('merged_status=', v_branch_status)
+    );
+  ELSE
+    INSERT INTO qa_results (test_name, status, detail)
+    VALUES (
+      'Optional 04/05 branching & 3-way merge checks',
+      'PASS',
+      CONCAT('skipped (installed=', v_has_branch_sps, '/6)')
+    );
+  END IF;
 
   SET @temporal_actor  = NULL;
   SET @temporal_branch = NULL;

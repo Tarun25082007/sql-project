@@ -182,6 +182,7 @@
                       <th scope="col">Base Timestamp</th>
                       <th scope="col">Status</th>
                       <th scope="col">Created By</th>
+                      <th scope="col">Action</th>
                     </tr>
                   </thead>
                   <tbody></tbody>
@@ -386,6 +387,51 @@
         </form>
       </div>
     </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: Inspect & Resolve 3-Way Merge Conflict -->
+  <dialog id="conflict-dialog" class="dialog-wide" aria-labelledby="conflict-dialog-title" closedby="any">
+    <div class="dialog-header">
+      <h1 id="conflict-dialog-title">Resolve Merge Conflict</h1>
+      <button type="button" id="conflict-dialog-close" class="btn-icon" aria-label="Close conflict dialog">&times;</button>
+    </div>
+    <form id="conflict-dialog-form" class="dialog-body" novalidate>
+      <p class="muted" id="conflict-dialog-subtitle"></p>
+      <div class="snapshot-grid">
+        <div class="snapshot-card">
+          <h2>Base (LCA)</h2>
+          <pre id="conflict-snap-base" class="mono"></pre>
+        </div>
+        <div class="snapshot-card">
+          <h2>Source Branch</h2>
+          <pre id="conflict-snap-source" class="mono"></pre>
+        </div>
+        <div class="snapshot-card">
+          <h2>Target Branch</h2>
+          <pre id="conflict-snap-target" class="mono"></pre>
+        </div>
+      </div>
+
+      <fieldset class="choice-fieldset">
+        <legend>Resolution Strategy</legend>
+        <div class="radio-row">
+          <label class="radio-opt"><input type="radio" name="resolution_choice" value="SOURCE" checked> Keep Source</label>
+          <label class="radio-opt"><input type="radio" name="resolution_choice" value="TARGET"> Keep Target</label>
+          <label class="radio-opt"><input type="radio" name="resolution_choice" value="MANUAL"> Manual JSON</label>
+        </div>
+      </fieldset>
+
+      <div class="field" id="conflict-manual-wrap" hidden>
+        <label for="conflict-manual-json">Manual Merged Snapshot (valid JSON object)</label>
+        <textarea id="conflict-manual-json" name="manual_snapshot" rows="6" class="mono" spellcheck="false"></textarea>
+      </div>
+
+      <p id="conflict-dialog-error" class="field-error" role="alert" hidden></p>
+      <div class="dialog-footer">
+        <button type="button" id="conflict-dialog-cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" class="btn btn-primary">Apply Resolution</button>
+      </div>
+    </form>
   </dialog>
 
   <script src="/app.js"></script>

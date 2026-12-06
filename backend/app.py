@@ -152,6 +152,8 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 self._handle_delete_row(body)
             elif path == "/api/branches" and method == "POST":
                 self._handle_create_branch(body)
+            elif path == "/api/branches/close" and method == "POST":
+                self._handle_close_branch(body)
             elif path == "/api/merge" and method == "POST":
                 self._handle_merge_branch(body)
             elif path == "/api/conflicts/resolve" and method == "POST":
@@ -179,6 +181,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             ver, now_ts = cur.fetchone()
             procs = db_mod.get_installed_procedures(cur)
             branch_proc, _ = _pick_proc(procs, ("sp_create_branch", "sp_branch_create"))
+            branch_close_proc, _ = _pick_proc(procs, ("sp_close_branch",))
             branch_list_proc, _ = _pick_proc(procs, ("sp_list_branches",))
             branch_write_proc, _ = _pick_proc(procs, ("sp_record_branch_change",))
             diff_proc, _ = _pick_proc(procs, ("sp_diff_branches", "sp_branch_diff", "sp_diff"))
@@ -205,6 +208,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                             )
                         ),
                         "branch_create": branch_proc,
+                        "branch_close": branch_close_proc,
                         "branch_list": branch_list_proc,
                         "branch_record_change": branch_write_proc,
                         "branch_diff": diff_proc,
@@ -802,6 +806,37 @@ class TemporalHandler(BaseHTTPRequestHandler):
             sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.CREATED, {"procedure": proc_name, "results": sets})
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+            conn.close()
+
+    def _handle_close_branch(self, body: dict[str, Any]) -> None:
+        db_name = str(body.get("db_name", "")).strip()
+        branch_id = str(body.get("branch_id", "")).strip()
+        if not db_name or not branch_id:
+            raise ValueError("'db_name' and 'branch_id' are required")
+
+        conn = db_mod.get_connection()
+        cur = conn.cursor()
+        try:
+            procs = db_mod.get_installed_procedures(cur)
+            proc_name, _ = _pick_proc(procs, ("sp_close_branch",))
+            if not proc_name:
+                self._send_json(
+                    HTTPStatus.NOT_IMPLEMENTED,
+                    {
+                        "error": "sp_close_branch is not installed in temporal_engine yet (awaiting Farhan's 04_branch_sps.sql).",
+                        "missing_procedure": "sp_close_branch",
+                    },
+                )
+                return
+
+            sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", (db_name, branch_id))
+            conn.commit()
+            self._send_json(HTTPStatus.OK, {"procedure": proc_name, "results": sets})
         except Exception:
             conn.rollback()
             raise
