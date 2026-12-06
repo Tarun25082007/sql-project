@@ -38,3 +38,50 @@ To avoid merge conflicts, contributors and AI agents must stay strictly within a
 3. **Zero Schema Pollution on Target DBs:** Never add `branch_id`, `valid_from`, `valid_to`, or soft-delete columns to `rx_audit_db` or any other target database.
 4. **Hash Formula Parity:** The `SHA2(CONCAT_WS('|', ...), 256)` payload order and `DATETIME(6)` formatting in `trg_ledger_before_insert` and `sp_verify_audit_chain` must remain identical character-for-character.
 5. **Respect File Ownership:** Do not edit another teammate's SQL or application files without explicit instruction.
+
+## 7. Quick Start & Setup
+
+### Prerequisites
+* **MySQL 8.0+** running locally (or reachable over TCP).
+* **Python 3.10+** with `mysql-connector-python>=8.0.0`.
+
+### 1. Configure Environment & Install Dependencies
+```bash
+cp .env.example .env
+# Edit .env with your MySQL credentials (DB_HOST, DB_PORT, DB_USER, DB_PASSWORD)
+pip install -r backend/requirements.txt
+```
+
+### 2. Initialize Databases, Seed Data & Run SQL QA
+```bash
+python backend/setup_db.py --fresh --with-qa
+```
+This drops and rebuilds `temporal_engine`, `rx_audit_db`, `demo_inventory_db`, and `qa_temporal_db`, executes `01_engine_schema.sql` through `06_seed.sql` in order, and runs `test_suite.sql` (19 SQL QA assertions).
+
+### 3. Start the API & Web Console
+```bash
+python backend/app.py
+```
+Open `http://127.0.0.1:8000` in your browser (override bind address with `API_HOST` / `API_PORT` in `.env`).
+
+### 4. Attach Triggers to Any New Table (Zero Schema Changes)
+```bash
+python attach_table.py <db_name> <table_name>
+```
+
+## 8. Web Console Modules
+1. **Live / Branch Editor:** Browse and edit rows on `main` (live MySQL table) or isolated branches, view valid-time record history (`sp_record_timeline`), and attach new tables (`sp_generate_attach_sql`).
+2. **Time-Travel:** Query any attached table on any branch at any past microsecond (`sp_time_travel`) with one-click recent audit timestamp chips.
+3. **Branches & Merge:** Create and close branches (`sp_create_branch`, `sp_close_branch`), run 3-way diffs (`sp_diff_branches`), execute transactional merges (`sp_merge_branch`), and resolve staged conflicts (`SOURCE`, `TARGET`, or `MANUAL` JSON via `sp_resolve_conflict`).
+4. **Audit Verifier:** Inspect the append-only `audit_ledger` and run row-by-row SHA-256 chain verification (`sp_verify_audit_chain`).
+
+## 9. Verification & Tests
+* **API Integration Suite (5 tests):**
+  ```bash
+  python backend/test_api.py
+  ```
+* **Core Engine Stress & Tamper Suite (scripts `01`–`03`):**
+  ```bash
+  python verify_engine.py
+  ```
+  > Note: `verify_engine.py` rebuilds `temporal_engine`, `rx_audit_db`, and `demo_inventory_db` from scripts `01`–`03`. Re-run `python backend/setup_db.py --fresh --with-qa` afterward to restore scripts `04`–`06` and seeded data.
