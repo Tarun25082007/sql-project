@@ -1,0 +1,1090 @@
+(() => {
+  "use strict";
+
+  const state = {
+    health: null,
+    registered: [],
+    unattached: [],
+    dbName: "",
+    tableName: "",
+    branchId: "main",
+    schema: null,
+    branches: [],
+    pendingDeletePk: null,
+    editingPk: null,
+    activeConflict: null,
+  };
+
+  const els = {
+    healthPill: document.getElementById("health-pill"),
+    livePolite: document.getElementById("live-polite"),
+    liveAssertive: document.getElementById("live-assertive"),
+    selectDb: document.getElementById("select-db"),
+    selectTable: document.getElementById("select-table"),
+    selectBranch: document.getElementById("select-branch"),
+    inputActor: document.getElementById("input-actor"),
+    btnRefreshAll: document.getElementById("btn-refresh-all"),
+    btnOpenAttach: document.getElementById("btn-open-attach"),
+    btnAddRow: document.getElementById("btn-add-row"),
+    editorSourceLabel: document.getElementById("editor-source-label"),
+    editorTable: document.getElementById("editor-table"),
+    ttForm: document.getElementById("timetravel-form"),
+    ttTimestamp: document.getElementById("tt-timestamp"),
+    btnTtNow: document.getElementById("btn-tt-now"),
+    ttChips: document.getElementById("tt-chips"),
+    ttTable: document.getElementById("tt-table"),
+    branchCapNote: document.getElementById("branch-cap-note"),
+    branchesTable: document.getElementById("branches-table"),
+    createBranchForm: document.getElementById("create-branch-form"),
+    newBranchId: document.getElementById("new-branch-id"),
+    newBranchErr: document.getElementById("new-branch-err"),
+    newBranchParent: document.getElementById("new-branch-parent"),
+    diffSource: document.getElementById("diff-source"),
+    diffTarget: document.getElementById("diff-target"),
+    btnRunDiff: document.getElementById("btn-run-diff"),
+    btnRunMerge: document.getElementById("btn-run-merge"),
+    diffOutput: document.getElementById("diff-output"),
+    conflictsTable: document.getElementById("conflicts-table"),
+    btnVerifyChain: document.getElementById("btn-verify-chain"),
+    verifyResultBox: document.getElementById("verify-result-box"),
+    ledgerTable: document.getElementById("ledger-table"),
+    rowDialog: document.getElementById("row-dialog"),
+    rowDialogTitle: document.getElementById("row-dialog-title"),
+    rowDialogForm: document.getElementById("row-dialog-form"),
+    rowDialogFields: document.getElementById("row-dialog-fields"),
+    rowDialogError: document.getElementById("row-dialog-error"),
+    rowDialogClose: document.getElementById("row-dialog-close"),
+    rowDialogCancel: document.getElementById("row-dialog-cancel"),
+    deleteDialog: document.getElementById("delete-dialog"),
+    deleteDialogMsg: document.getElementById("delete-dialog-msg"),
+    attachDialog: document.getElementById("attach-dialog"),
+    attachDialogForm: document.getElementById("attach-dialog-form"),
+    attachCandidate: document.getElementById("attach-candidate"),
+    attachCustomDb: document.getElementById("attach-custom-db"),
+    attachCustomTable: document.getElementById("attach-custom-table"),
+    attachDialogError: document.getElementById("attach-dialog-error"),
+    attachDialogClose: document.getElementById("attach-dialog-close"),
+    attachDialogCancel: document.getElementById("attach-dialog-cancel"),
+    timelineDialog: document.getElementById("timeline-dialog"),
+    timelineSubtitle: document.getElementById("timeline-subtitle"),
+    timelineTable: document.getElementById("timeline-table"),
+    timelineDialogClose: document.getElementById("timeline-dialog-close"),
+    conflictDialog: document.getElementById("conflict-dialog"),
+    conflictDialogSubtitle: document.getElementById("conflict-dialog-subtitle"),
+    conflictSnapBase: document.getElementById("conflict-snap-base"),
+    conflictSnapSource: document.getElementById("conflict-snap-source"),
+    conflictSnapTarget: document.getElementById("conflict-snap-target"),
+    conflictManualWrap: document.getElementById("conflict-manual-wrap"),
+    conflictManualJson: document.getElementById("conflict-manual-json"),
+    conflictDialogForm: document.getElementById("conflict-dialog-form"),
+    conflictDialogError: document.getElementById("conflict-dialog-error"),
+    conflictDialogClose: document.getElementById("conflict-dialog-close"),
+    conflictDialogCancel: document.getElementById("conflict-dialog-cancel"),
+  };
+
+  function announce(message, kind = "polite") {
+    if (kind === "error" || kind === "ok") {
+      els.liveAssertive.textContent = message;
+      els.liveAssertive.dataset.kind = kind === "ok" ? "ok" : "error";
+      els.liveAssertive.hidden = false;
+    } else {
+      els.livePolite.textContent = message;
+    }
+  }
+
+  function clearBanner() {
+    els.liveAssertive.hidden = true;
+    els.liveAssertive.textContent = "";
+  }
+
+  async function api(url, options = {}) {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(payload.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.payload = payload;
+      throw err;
+    }
+    return payload;
+  }
+
+  function escapeText(value) {
+    if (value === null || value === undefined) return "NULL";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+  }
+
+  function createCell(tag, text, className = "", label = "") {
+    const el = document.createElement(tag);
+    if (tag === "th") el.scope = "row";
+    if (className) el.className = className;
+    if (label) el.dataset.label = label;
+    el.textContent = text;
+    return el;
+  }
+
+  // Fallback for browsers without native <dialog closedby="any">
+  function setupLightDismissFallback() {
+    if ("closedBy" in HTMLDialogElement.prototype) return;
+    const isOutside = (ev, dlg) => {
+      const r = dlg.getBoundingClientRect();
+      return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+    };
+    for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+      let pressedOutside = false;
+      dlg.addEventListener("pointerdown", (ev) => {
+        pressedOutside = isOutside(ev, dlg);
+      });
+      dlg.addEventListener("pointerup", (ev) => {
+        if (pressedOutside && isOutside(ev, dlg)) dlg.close();
+      });
+    }
+  }
+
+  // Tabs (accessible pattern with hidden="until-found" + arrow navigation)
+  function setupTabs() {
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+
+    function activateTab(selectedTab, moveFocus = false) {
+      for (const tab of tabs) {
+        const isSelected = tab === selectedTab;
+        tab.setAttribute("aria-selected", String(isSelected));
+        tab.tabIndex = isSelected ? 0 : -1;
+        const panel = document.getElementById(tab.dataset.panel);
+        if (panel) {
+          if (isSelected) {
+            panel.hidden = false;
+          } else {
+            panel.hidden = "until-found";
+          }
+        }
+      }
+      if (moveFocus) {
+        selectedTab.focus();
+        selectedTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    }
+
+    for (const panel of panels) {
+      panel.addEventListener("beforematch", () => {
+        const tab = tabs.find((t) => t.dataset.panel === panel.id);
+        if (tab) activateTab(tab, false);
+      });
+    }
+
+    for (let i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener("click", () => activateTab(tabs[i], false));
+      tabs[i].addEventListener("keydown", (ev) => {
+        let nextIdx = -1;
+        if (ev.key === "ArrowRight") nextIdx = (i + 1) % tabs.length;
+        else if (ev.key === "ArrowLeft") nextIdx = (i - 1 + tabs.length) % tabs.length;
+        else if (ev.key === "Home") nextIdx = 0;
+        else if (ev.key === "End") nextIdx = tabs.length - 1;
+        if (nextIdx >= 0) {
+          ev.preventDefault();
+          activateTab(tabs[nextIdx], true);
+        }
+      });
+    }
+  }
+
+  async function loadHealth() {
+    try {
+      const h = await api("/api/health");
+      state.health = h;
+      els.healthPill.dataset.state = "ok";
+      els.healthPill.textContent = `MySQL ${h.mysql_version} • ${h.installed_procedures.length} SPs`;
+
+      const caps = h.capabilities || {};
+      const farhanReady = Boolean(caps.branch_create && caps.branch_diff && caps.branch_merge);
+      els.branchCapNote.textContent = farhanReady
+        ? `Branching & merge SPs active (${caps.branch_create}, ${caps.branch_diff}, ${caps.branch_merge}).`
+        : "Core temporal_engine SPs active (01–03). Create/Diff/Merge procedures activate automatically once 04_branch_sps.sql and 05_diff_merge_sps.sql are loaded.";
+    } catch (err) {
+      els.healthPill.dataset.state = "err";
+      els.healthPill.textContent = "Database disconnected";
+      announce(`Health check failed: ${err.message}`, "error");
+    }
+  }
+
+  async function loadDatabases() {
+    const data = await api("/api/databases");
+    state.registered = data.registered || [];
+    state.unattached = data.unattached || [];
+
+    const dbNames = [...new Set(state.registered.map((r) => r.db_name))];
+    els.selectDb.innerHTML = "";
+    for (const db of dbNames) {
+      const opt = document.createElement("option");
+      opt.value = db;
+      opt.textContent = db;
+      els.selectDb.appendChild(opt);
+    }
+
+    if (!dbNames.includes(state.dbName)) {
+      state.dbName = dbNames.includes("rx_audit_db") ? "rx_audit_db" : (dbNames[0] || "");
+    }
+    els.selectDb.value = state.dbName;
+    populateTableSelect();
+    populateAttachCandidates();
+  }
+
+  function populateTableSelect() {
+    const tables = state.registered.filter((r) => r.db_name === state.dbName).map((r) => r.table_name);
+    els.selectTable.innerHTML = "";
+    for (const tbl of tables) {
+      const opt = document.createElement("option");
+      opt.value = tbl;
+      opt.textContent = tbl;
+      els.selectTable.appendChild(opt);
+    }
+    if (!tables.includes(state.tableName)) {
+      state.tableName = tables.includes("prescriptions") ? "prescriptions" : (tables[0] || "");
+    }
+    els.selectTable.value = state.tableName;
+  }
+
+  function populateAttachCandidates() {
+    els.attachCandidate.innerHTML = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = state.unattached.length
+      ? "-- Select an unattached base table --"
+      : "-- No unattached tables found (enter manually below) --";
+    els.attachCandidate.appendChild(placeholder);
+
+    for (const item of state.unattached) {
+      const opt = document.createElement("option");
+      opt.value = `${item.db_name}.${item.table_name}`;
+      opt.textContent = `${item.db_name}.${item.table_name}`;
+      els.attachCandidate.appendChild(opt);
+    }
+  }
+
+  async function loadBranches() {
+    if (!state.dbName) return;
+    const data = await api(`/api/branches?db=${encodeURIComponent(state.dbName)}`);
+    state.branches = data.branches || [];
+
+    const selectTargets = [els.selectBranch, els.newBranchParent, els.diffSource, els.diffTarget];
+    for (const sel of selectTargets) {
+      const prev = sel.value;
+      sel.innerHTML = "";
+      for (const b of state.branches) {
+        const opt = document.createElement("option");
+        opt.value = b.branch_id;
+        opt.textContent = `${b.branch_id} (${b.status})`;
+        sel.appendChild(opt);
+      }
+      if (state.branches.some((b) => b.branch_id === prev)) {
+        sel.value = prev;
+      }
+    }
+
+    if (!state.branches.some((b) => b.branch_id === state.branchId)) {
+      state.branchId = "main";
+    }
+    els.selectBranch.value = state.branchId;
+    if (state.branches.length > 1) {
+      const nonMain = state.branches.find((b) => b.branch_id !== "main");
+      if (nonMain) els.diffSource.value = nonMain.branch_id;
+      els.diffTarget.value = "main";
+    }
+
+    const tbody = els.branchesTable.querySelector("tbody");
+    tbody.innerHTML = "";
+    const canClose = Boolean(state.health?.capabilities?.branch_close);
+    for (const b of state.branches) {
+      const tr = document.createElement("tr");
+      tr.appendChild(createCell("th", b.branch_id, "mono", "Branch"));
+      tr.appendChild(createCell("td", b.parent_branch_id || "—", "mono", "Parent"));
+      tr.appendChild(createCell("td", b.base_timestamp, "mono", "Base Timestamp"));
+      tr.appendChild(createCell("td", b.status, "", "Status"));
+      tr.appendChild(createCell("td", b.created_by || "—", "", "Created By"));
+
+      const tdAct = document.createElement("td");
+      tdAct.dataset.label = "Action";
+      if (canClose && b.branch_id !== "main" && b.status === "ACTIVE") {
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "btn btn-secondary btn-sm";
+        closeBtn.textContent = "Close";
+        closeBtn.setAttribute("aria-label", `Close branch ${b.branch_id}`);
+        closeBtn.addEventListener("click", () => closeBranch(b.branch_id));
+        tdAct.appendChild(closeBtn);
+      } else {
+        tdAct.textContent = "—";
+      }
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function closeBranch(branchId) {
+    try {
+      clearBanner();
+      await api("/api/branches/close", {
+        method: "POST",
+        body: JSON.stringify({ db_name: state.dbName, branch_id: branchId }),
+      });
+      if (state.branchId === branchId) state.branchId = "main";
+      await refreshAll();
+      announce(`Branch '${branchId}' marked CLOSED.`, "ok");
+    } catch (err) {
+      announce(err.message, "error");
+    }
+  }
+
+  async function loadEditorRows() {
+    if (!state.dbName || !state.tableName) return;
+    const [schemaRes, rowsRes] = await Promise.all([
+      api(`/api/schema?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}`),
+      api(`/api/rows?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}`),
+    ]);
+
+    state.schema = schemaRes;
+    const pkCol = schemaRes.pk_column;
+    const cols = schemaRes.columns.map((c) => c.name);
+    const isLive = rowsRes.source === "live_table";
+    els.editorSourceLabel.textContent = isLive
+      ? `Showing live MySQL table ${state.dbName}.${state.tableName} (branch: main)`
+      : `Showing reconstructed state via sp_time_travel on branch '${state.branchId}'`;
+
+    const thead = els.editorTable.querySelector("thead");
+    const tbody = els.editorTable.querySelector("tbody");
+    thead.innerHTML = "";
+    tbody.innerHTML = "";
+
+    const headRow = document.createElement("tr");
+    for (const c of cols) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = c === pkCol ? `${c} (PK)` : c;
+      headRow.appendChild(th);
+    }
+    const actTh = document.createElement("th");
+    actTh.scope = "col";
+    actTh.textContent = "Actions";
+    headRow.appendChild(actTh);
+    thead.appendChild(headRow);
+
+    const rows = rowsRes.rows || [];
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = cols.length + 1;
+      td.className = "muted";
+      td.textContent = "No active rows found for this table/branch.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const row of rows) {
+      const record = isLive ? row : (row.row_data || {});
+      const pkVal = isLive ? row[pkCol] : row.entity_pk;
+      const tr = document.createElement("tr");
+
+      for (let idx = 0; idx < cols.length; idx += 1) {
+        const colName = cols[idx];
+        const cellTag = idx === 0 ? "th" : "td";
+        tr.appendChild(createCell(cellTag, escapeText(record[colName]), colName === pkCol ? "mono" : "", colName));
+      }
+
+      const actionTd = document.createElement("td");
+      actionTd.dataset.label = "Actions";
+      const wrap = document.createElement("div");
+      wrap.className = "row-actions";
+
+      const timelineBtn = document.createElement("button");
+      timelineBtn.type = "button";
+      timelineBtn.className = "btn btn-secondary btn-sm";
+      timelineBtn.textContent = "History";
+      timelineBtn.setAttribute("aria-label", `View valid-time history for ${pkCol} ${pkVal}`);
+      timelineBtn.addEventListener("click", () => openTimelineModal(pkVal));
+      wrap.appendChild(timelineBtn);
+
+      if (isLive || state.health?.capabilities?.branch_record_change) {
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn btn-secondary btn-sm";
+        editBtn.textContent = "Edit";
+        editBtn.setAttribute("aria-label", `Edit row ${pkCol} ${pkVal}`);
+        editBtn.addEventListener("click", () => openRowModal("edit", pkVal, record));
+        wrap.appendChild(editBtn);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger btn-sm";
+        delBtn.textContent = "Delete";
+        delBtn.setAttribute("aria-label", `Delete row ${pkCol} ${pkVal}`);
+        delBtn.addEventListener("click", () => openDeleteModal(pkVal));
+        wrap.appendChild(delBtn);
+      }
+
+      actionTd.appendChild(wrap);
+      tr.appendChild(actionTd);
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function runTimeTravel(tsValue) {
+    if (!state.dbName || !state.tableName) return;
+    const tsParam = tsValue ? `&ts=${encodeURIComponent(tsValue)}` : "";
+    const data = await api(
+      `/api/time-travel?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}${tsParam}`
+    );
+
+    const thead = els.ttTable.querySelector("thead");
+    const tbody = els.ttTable.querySelector("tbody");
+    thead.innerHTML = "";
+    tbody.innerHTML = "";
+
+    const cols = ["entity_pk", "source_branch", "op_type", "acted_by", "valid_from", "row_data"];
+    const hr = document.createElement("tr");
+    for (const c of cols) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = c;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+
+    const rows = data.rows || [];
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = cols.length;
+      td.className = "muted";
+      td.textContent = "No rows existed at this point in time.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const r of rows) {
+      const tr = document.createElement("tr");
+      tr.appendChild(createCell("th", escapeText(r.entity_pk), "mono", "entity_pk"));
+      tr.appendChild(createCell("td", escapeText(r.source_branch), "mono", "source_branch"));
+      const opTd = document.createElement("td");
+      opTd.dataset.label = "op_type";
+      const badge = document.createElement("span");
+      badge.className = `op-badge op-${r.op_type}`;
+      badge.textContent = r.op_type;
+      opTd.appendChild(badge);
+      tr.appendChild(opTd);
+      tr.appendChild(createCell("td", escapeText(r.acted_by), "", "acted_by"));
+      tr.appendChild(createCell("td", escapeText(r.valid_from), "mono", "valid_from"));
+      tr.appendChild(createCell("td", escapeText(r.row_data), "mono json-cell", "row_data"));
+      tbody.appendChild(tr);
+    }
+    announce(`Time-travel returned ${rows.length} rows.`);
+  }
+
+  async function loadLedgerAndChips() {
+    if (!state.dbName) return;
+    const data = await api(
+      `/api/ledger?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&limit=40`
+    );
+    const entries = data.entries || [];
+
+    // Populate quick timestamp chips for Time-Travel Picker
+    els.ttChips.innerHTML = "";
+    const uniqueTs = [];
+    for (const e of entries) {
+      if (e.valid_from && !uniqueTs.includes(e.valid_from)) {
+        uniqueTs.push(e.valid_from);
+      }
+      if (uniqueTs.length >= 6) break;
+    }
+    for (const ts of uniqueTs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn";
+      btn.textContent = ts;
+      btn.addEventListener("click", () => {
+        els.ttTimestamp.value = ts;
+        runTimeTravel(ts).catch((err) => announce(err.message, "error"));
+      });
+      els.ttChips.appendChild(btn);
+    }
+
+    // Populate Audit Ledger table
+    const tbody = els.ledgerTable.querySelector("tbody");
+    tbody.innerHTML = "";
+    for (const e of entries) {
+      const tr = document.createElement("tr");
+      tr.appendChild(createCell("th", String(e.ledger_id), "mono", "Ledger ID"));
+      tr.appendChild(createCell("td", e.table_name, "mono", "Table"));
+      tr.appendChild(createCell("td", e.entity_pk, "mono", "PK"));
+      tr.appendChild(createCell("td", e.branch_id, "mono", "Branch"));
+
+      const opTd = document.createElement("td");
+      opTd.dataset.label = "Op";
+      const badge = document.createElement("span");
+      badge.className = `op-badge op-${e.op_type}`;
+      badge.textContent = e.op_type;
+      opTd.appendChild(badge);
+      tr.appendChild(opTd);
+
+      tr.appendChild(createCell("td", e.acted_by, "", "Actor"));
+      tr.appendChild(createCell("td", e.valid_from, "mono", "Valid From"));
+      tr.appendChild(createCell("td", `${String(e.prev_row_hash).slice(0, 12)}…`, "mono", "Prev Hash"));
+      tr.appendChild(createCell("td", `${String(e.row_hash).slice(0, 12)}…`, "mono", "Row Hash"));
+      tr.appendChild(createCell("td", escapeText(e.row_data), "mono json-cell", "Row Data"));
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function verifyChain() {
+    if (!state.dbName) return;
+    delete els.verifyResultBox.dataset.status;
+    els.verifyResultBox.textContent = `Verifying ${state.dbName} hash chain...`;
+    const res = await api(`/api/verify-chain?db=${encodeURIComponent(state.dbName)}`);
+    els.verifyResultBox.dataset.status = res.chain_status || "VALID";
+    els.verifyResultBox.innerHTML = "";
+
+    const title = document.createElement("strong");
+    title.textContent = `Chain Status: ${res.chain_status} (${res.rows_checked} rows checked)`;
+    const detail = document.createElement("p");
+    detail.className = "muted";
+    detail.textContent = `${res.details}${res.first_corrupted_ledger_id ? ` (first corrupted ledger_id=${res.first_corrupted_ledger_id})` : ""}`;
+
+    els.verifyResultBox.appendChild(title);
+    els.verifyResultBox.appendChild(detail);
+    announce(`Audit chain for ${state.dbName}: ${res.chain_status}`);
+  }
+
+  async function loadConflicts() {
+    if (!state.dbName) return;
+    const data = await api(`/api/conflicts?db=${encodeURIComponent(state.dbName)}`);
+    const rows = data.conflicts || [];
+    const tbody = els.conflictsTable.querySelector("tbody");
+    tbody.innerHTML = "";
+
+    if (!rows.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "muted";
+      td.textContent = "No merge conflicts recorded.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const c of rows) {
+      const tr = document.createElement("tr");
+      tr.appendChild(createCell("th", String(c.conflict_id), "mono", "ID"));
+      tr.appendChild(createCell("td", c.table_name, "mono", "Table"));
+      tr.appendChild(createCell("td", c.entity_pk, "mono", "PK"));
+      tr.appendChild(createCell("td", `${c.source_branch} → ${c.target_branch}`, "mono", "Source → Target"));
+      tr.appendChild(createCell("td", c.status, "", "Status"));
+
+      const tdAct = document.createElement("td");
+      tdAct.dataset.label = "Action";
+      if (c.status === "OPEN") {
+        const inspectBtn = document.createElement("button");
+        inspectBtn.type = "button";
+        inspectBtn.className = "btn btn-primary btn-sm";
+        inspectBtn.textContent = "Inspect / Resolve";
+        inspectBtn.addEventListener("click", () => openConflictModal(c));
+        tdAct.appendChild(inspectBtn);
+      } else {
+        tdAct.textContent = c.resolution_choice || "RESOLVED";
+      }
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  function openConflictModal(conflict) {
+    state.activeConflict = conflict;
+    els.conflictDialogSubtitle.textContent =
+      `Conflict #${conflict.conflict_id} • ${conflict.db_name}.${conflict.table_name} (PK=${conflict.entity_pk}) • ${conflict.source_branch} → ${conflict.target_branch}`;
+    els.conflictSnapBase.textContent = JSON.stringify(conflict.base_snapshot, null, 2);
+    els.conflictSnapSource.textContent = JSON.stringify(conflict.source_snapshot, null, 2);
+    els.conflictSnapTarget.textContent = JSON.stringify(conflict.target_snapshot, null, 2);
+    const seedManual = conflict.source_snapshot || conflict.target_snapshot || conflict.base_snapshot || {};
+    els.conflictManualJson.value = JSON.stringify(seedManual, null, 2);
+    const firstRadio = els.conflictDialogForm.querySelector('input[name="resolution_choice"][value="SOURCE"]');
+    if (firstRadio) firstRadio.checked = true;
+    els.conflictManualWrap.hidden = true;
+    els.conflictDialogError.hidden = true;
+    els.conflictDialog.showModal();
+  }
+
+  async function resolveConflict(conflictId, choice, manualSnapshot = null) {
+    await api("/api/conflicts/resolve", {
+      method: "POST",
+      body: JSON.stringify({
+        conflict_id: conflictId,
+        resolution_choice: choice,
+        manual_snapshot: manualSnapshot,
+        actor: els.inputActor.value.trim(),
+      }),
+    });
+    await refreshAll();
+    announce(`Conflict #${conflictId} resolved with ${choice}. Re-run Merge Branches to finalize.`, "ok");
+  }
+
+  // Modals
+  function openRowModal(mode, pkVal = null, record = {}) {
+    if (!state.schema) return;
+    state.editingPk = mode === "edit" ? pkVal : null;
+    els.rowDialogTitle.textContent = mode === "edit"
+      ? `Edit ${state.tableName} (${state.schema.pk_column}=${pkVal})`
+      : `Insert into ${state.dbName}.${state.tableName}`;
+    els.rowDialogFields.innerHTML = "";
+    els.rowDialogError.hidden = true;
+
+    let firstInput = null;
+    for (const col of state.schema.columns) {
+      if (mode === "insert" && col.auto_increment) continue;
+      if (mode === "edit" && col.is_primary_key) continue;
+
+      const wrap = document.createElement("div");
+      wrap.className = "field";
+      const id = `modal-col-${col.name}`;
+      const label = document.createElement("label");
+      label.htmlFor = id;
+      label.textContent = `${col.name} (${col.column_type})${col.nullable ? "" : " *"}`;
+
+      const input = document.createElement("input");
+      input.id = id;
+      input.name = col.name;
+      if (col.data_type === "date") {
+        input.type = "date";
+      } else if (["int", "bigint", "smallint", "tinyint", "mediumint"].includes(col.data_type)) {
+        input.type = "number";
+        input.step = "1";
+      } else if (["decimal", "numeric", "float", "double"].includes(col.data_type)) {
+        input.type = "number";
+        input.step = "any";
+      } else {
+        input.type = "text";
+      }
+      if (!col.nullable && col.default === null) {
+        input.required = true;
+      }
+      if (mode === "edit" && record[col.name] !== undefined && record[col.name] !== null) {
+        input.value = String(record[col.name]);
+      } else if (mode === "insert" && col.default !== null) {
+        input.value = String(col.default);
+      }
+
+      input.addEventListener("input", () => {
+        input.removeAttribute("aria-invalid");
+        input.setCustomValidity("");
+      });
+
+      if (!firstInput) firstInput = input;
+      wrap.appendChild(label);
+      wrap.appendChild(input);
+      els.rowDialogFields.appendChild(wrap);
+    }
+
+    els.rowDialog.showModal();
+    if (firstInput) firstInput.focus();
+  }
+
+  function openDeleteModal(pkVal) {
+    state.pendingDeletePk = pkVal;
+    els.deleteDialogMsg.textContent = `Delete row ${state.schema.pk_column}=${pkVal} from ${state.dbName}.${state.tableName}? The full snapshot stays preserved in audit_ledger.`;
+    els.deleteDialog.showModal();
+  }
+
+  async function openTimelineModal(pkVal) {
+    els.timelineSubtitle.textContent = `${state.dbName}.${state.tableName} • ${state.schema.pk_column}=${pkVal} • branch=${state.branchId}`;
+    const data = await api(
+      `/api/timeline?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&pk=${encodeURIComponent(pkVal)}&branch=${encodeURIComponent(state.branchId)}`
+    );
+    const tbody = els.timelineTable.querySelector("tbody");
+    tbody.innerHTML = "";
+    for (const iv of data.intervals || []) {
+      const tr = document.createElement("tr");
+      tr.appendChild(createCell("th", String(iv.ledger_id), "mono", "Ledger ID"));
+      const opTd = document.createElement("td");
+      opTd.dataset.label = "Op";
+      const badge = document.createElement("span");
+      badge.className = `op-badge op-${iv.op_type}`;
+      badge.textContent = iv.op_type;
+      opTd.appendChild(badge);
+      tr.appendChild(opTd);
+      tr.appendChild(createCell("td", iv.acted_by, "", "Actor"));
+      tr.appendChild(createCell("td", iv.valid_from, "mono", "Valid From"));
+      tr.appendChild(createCell("td", iv.valid_to, "mono", "Valid To"));
+      tr.appendChild(createCell("td", escapeText(iv.row_data), "mono json-cell", "Row Data"));
+      tbody.appendChild(tr);
+    }
+    els.timelineDialog.showModal();
+  }
+
+  async function refreshAll() {
+    clearBanner();
+    await loadHealth();
+    await loadDatabases();
+    await loadBranches();
+    await Promise.all([
+      loadEditorRows(),
+      loadLedgerAndChips(),
+      verifyChain(),
+      loadConflicts(),
+      runTimeTravel(els.ttTimestamp.value.trim()),
+    ]);
+  }
+
+  // Event wiring
+  els.selectDb.addEventListener("change", async () => {
+    state.dbName = els.selectDb.value;
+    state.branchId = "main";
+    els.ttTimestamp.value = "";
+    populateTableSelect();
+    await refreshAll();
+  });
+
+  els.selectTable.addEventListener("change", async () => {
+    state.tableName = els.selectTable.value;
+    els.ttTimestamp.value = "";
+    await Promise.all([
+      loadEditorRows(),
+      loadLedgerAndChips(),
+      runTimeTravel(""),
+    ]);
+  });
+
+  els.selectBranch.addEventListener("change", async () => {
+    state.branchId = els.selectBranch.value;
+    await Promise.all([
+      loadEditorRows(),
+      runTimeTravel(els.ttTimestamp.value.trim()),
+    ]);
+  });
+
+  els.btnRefreshAll.addEventListener("click", () => {
+    refreshAll().catch((err) => announce(err.message, "error"));
+  });
+
+  els.btnAddRow.addEventListener("click", () => openRowModal("insert"));
+  els.rowDialogClose.addEventListener("click", () => els.rowDialog.close("cancel"));
+  els.rowDialogCancel.addEventListener("click", () => els.rowDialog.close("cancel"));
+  els.rowDialog.addEventListener("close", () => {
+    els.rowDialog.returnValue = "";
+  });
+
+  els.rowDialogForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    els.rowDialogError.hidden = true;
+    const inputs = Array.from(els.rowDialogFields.querySelectorAll("input"));
+    const firstBad = inputs.find((inp) => !inp.checkValidity());
+    if (firstBad) {
+      firstBad.setAttribute("aria-invalid", "true");
+      els.rowDialogError.textContent = `Please fill required field: ${firstBad.name}`;
+      els.rowDialogError.hidden = false;
+      firstBad.focus();
+      return;
+    }
+
+    const rowData = {};
+    for (const inp of inputs) {
+      rowData[inp.name] = inp.value;
+    }
+
+    try {
+      if (state.editingPk !== null) {
+        await api("/api/rows", {
+          method: "PUT",
+          body: JSON.stringify({
+            db_name: state.dbName,
+            table_name: state.tableName,
+            branch_id: state.branchId,
+            actor: els.inputActor.value.trim(),
+            pk_value: state.editingPk,
+            data: rowData,
+          }),
+        });
+      } else {
+        await api("/api/rows", {
+          method: "POST",
+          body: JSON.stringify({
+            db_name: state.dbName,
+            table_name: state.tableName,
+            branch_id: state.branchId,
+            actor: els.inputActor.value.trim(),
+            data: rowData,
+          }),
+        });
+      }
+      els.rowDialog.close("saved");
+      await refreshAll();
+      announce("Row saved and hashed into audit_ledger.", "ok");
+    } catch (err) {
+      els.rowDialogError.textContent = err.message;
+      els.rowDialogError.hidden = false;
+    }
+  });
+
+  els.deleteDialog.addEventListener("close", async () => {
+    const choice = els.deleteDialog.returnValue;
+    els.deleteDialog.returnValue = "";
+    if (choice !== "confirm" || state.pendingDeletePk === null) {
+      state.pendingDeletePk = null;
+      return;
+    }
+    const pkVal = state.pendingDeletePk;
+    state.pendingDeletePk = null;
+    try {
+      await api("/api/rows", {
+        method: "DELETE",
+        body: JSON.stringify({
+          db_name: state.dbName,
+          table_name: state.tableName,
+          branch_id: state.branchId,
+          actor: els.inputActor.value.trim(),
+          pk_value: pkVal,
+        }),
+      });
+      await refreshAll();
+      announce(`Deleted row ${pkVal}; snapshot retained in audit_ledger.`, "ok");
+    } catch (err) {
+      announce(err.message, "error");
+    }
+  });
+
+  els.ttForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    runTimeTravel(els.ttTimestamp.value.trim()).catch((err) => announce(err.message, "error"));
+  });
+
+  els.btnTtNow.addEventListener("click", () => {
+    els.ttTimestamp.value = "";
+    runTimeTravel("").catch((err) => announce(err.message, "error"));
+  });
+
+  els.btnVerifyChain.addEventListener("click", () => {
+    verifyChain().catch((err) => announce(err.message, "error"));
+  });
+
+  // Attach Table Modal
+  els.btnOpenAttach.addEventListener("click", () => {
+    els.attachDialogError.hidden = true;
+    els.attachDialog.showModal();
+  });
+  els.attachDialogClose.addEventListener("click", () => els.attachDialog.close());
+  els.attachDialogCancel.addEventListener("click", () => els.attachDialog.close());
+  els.attachDialog.addEventListener("close", () => {
+    els.attachDialog.returnValue = "";
+  });
+  els.attachCandidate.addEventListener("change", () => {
+    const val = els.attachCandidate.value;
+    if (val.includes(".")) {
+      const [d, t] = val.split(".", 2);
+      els.attachCustomDb.value = d;
+      els.attachCustomTable.value = t;
+    }
+  });
+  els.attachDialogForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    els.attachDialogError.hidden = true;
+    const dbName = els.attachCustomDb.value.trim();
+    const tableName = els.attachCustomTable.value.trim();
+    if (!dbName || !tableName) {
+      els.attachDialogError.textContent = "Database name and table name are required.";
+      els.attachDialogError.hidden = false;
+      return;
+    }
+    try {
+      await api("/api/attach", {
+        method: "POST",
+        body: JSON.stringify({ db_name: dbName, table_name: tableName }),
+      });
+      state.dbName = dbName;
+      state.tableName = tableName;
+      els.attachDialog.close();
+      await refreshAll();
+      announce(`Attached audit triggers to ${dbName}.${tableName}.`, "ok");
+    } catch (err) {
+      els.attachDialogError.textContent = err.message;
+      els.attachDialogError.hidden = false;
+    }
+  });
+
+  els.timelineDialogClose.addEventListener("click", () => els.timelineDialog.close());
+  els.timelineDialog.addEventListener("close", () => {
+    els.timelineDialog.returnValue = "";
+  });
+
+  // Conflict Inspector & Resolution Modal
+  els.conflictDialogClose.addEventListener("click", () => els.conflictDialog.close());
+  els.conflictDialogCancel.addEventListener("click", () => els.conflictDialog.close());
+  els.conflictDialog.addEventListener("close", () => {
+    els.conflictDialog.returnValue = "";
+    state.activeConflict = null;
+  });
+  for (const radio of els.conflictDialogForm.querySelectorAll('input[name="resolution_choice"]')) {
+    radio.addEventListener("change", () => {
+      els.conflictManualWrap.hidden = radio.value !== "MANUAL" || !radio.checked;
+      els.conflictDialogError.hidden = true;
+    });
+  }
+  els.conflictDialogForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!state.activeConflict) return;
+    els.conflictDialogError.hidden = true;
+    const selected = els.conflictDialogForm.querySelector('input[name="resolution_choice"]:checked');
+    const choice = selected ? selected.value : "SOURCE";
+    let manualObj = null;
+    if (choice === "MANUAL") {
+      try {
+        manualObj = JSON.parse(els.conflictManualJson.value);
+        if (!manualObj || typeof manualObj !== "object" || Array.isArray(manualObj)) {
+          throw new Error("Manual snapshot must be a JSON object.");
+        }
+      } catch (parseErr) {
+        els.conflictDialogError.textContent = `Invalid JSON: ${parseErr.message}`;
+        els.conflictDialogError.hidden = false;
+        els.conflictManualJson.focus();
+        return;
+      }
+    }
+    try {
+      const cid = state.activeConflict.conflict_id;
+      els.conflictDialog.close("resolved");
+      await resolveConflict(cid, choice, manualObj);
+    } catch (err) {
+      announce(err.message, "error");
+    }
+  });
+
+  // Branch Create / Diff / Merge wiring (calls Farhan's SPs)
+  els.newBranchId.addEventListener("blur", () => {
+    const ok = els.newBranchId.checkValidity();
+    els.newBranchErr.hidden = ok;
+    if (!ok) els.newBranchId.setAttribute("aria-invalid", "true");
+  });
+  els.newBranchId.addEventListener("input", () => {
+    els.newBranchErr.hidden = true;
+    els.newBranchId.removeAttribute("aria-invalid");
+  });
+
+  els.createBranchForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!els.newBranchId.checkValidity()) {
+      els.newBranchErr.hidden = false;
+      els.newBranchId.setAttribute("aria-invalid", "true");
+      els.newBranchId.focus();
+      return;
+    }
+    try {
+      await api("/api/branches", {
+        method: "POST",
+        body: JSON.stringify({
+          db_name: state.dbName,
+          branch_id: els.newBranchId.value.trim(),
+          parent_branch_id: els.newBranchParent.value || "main",
+          created_by: els.inputActor.value.trim() || "web_user",
+        }),
+      });
+      els.newBranchId.value = "";
+      await refreshAll();
+      announce("Branch created via stored procedure.", "ok");
+    } catch (err) {
+      announce(err.message, "error");
+    }
+  });
+
+  els.btnRunDiff.addEventListener("click", async () => {
+    try {
+      const res = await api(
+        `/api/diff?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&source=${encodeURIComponent(els.diffSource.value)}&target=${encodeURIComponent(els.diffTarget.value)}`
+      );
+      const diffRows = res.rows || [];
+      if (!diffRows.length) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "No differences detected between source and target branches.";
+        els.diffOutput.replaceChildren(p);
+        return;
+      }
+
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrapper compact";
+      wrap.tabIndex = 0;
+      wrap.setAttribute("role", "region");
+      wrap.setAttribute("aria-label", "3-way branch diff results");
+
+      const tbl = document.createElement("table");
+      const thead = document.createElement("thead");
+      const hr = document.createElement("tr");
+      for (const h of ["PK", "Status", "Base Snapshot", "Source Snapshot", "Target Snapshot"]) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = h;
+        hr.appendChild(th);
+      }
+      thead.appendChild(hr);
+      tbl.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      for (const r of diffRows) {
+        const tr = document.createElement("tr");
+        tr.appendChild(createCell("th", escapeText(r.entity_pk), "mono", "PK"));
+        tr.appendChild(createCell("td", escapeText(r.diff_status), "mono", "Status"));
+        tr.appendChild(createCell("td", escapeText(r.base_snapshot), "mono", "Base Snapshot"));
+        tr.appendChild(createCell("td", escapeText(r.source_snapshot), "mono", "Source Snapshot"));
+        tr.appendChild(createCell("td", escapeText(r.target_snapshot), "mono", "Target Snapshot"));
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      els.diffOutput.replaceChildren(wrap);
+    } catch (err) {
+      els.diffOutput.textContent = err.message;
+    }
+  });
+
+  els.btnRunMerge.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/merge", {
+        method: "POST",
+        body: JSON.stringify({
+          db_name: state.dbName,
+          table_name: state.tableName,
+          source_branch: els.diffSource.value,
+          target_branch: els.diffTarget.value,
+          actor: els.inputActor.value.trim() || "web_user",
+        }),
+      });
+      const summary = res.results?.[0]?.[0] || {};
+      const statusText = summary.merge_status || "DONE";
+      const box = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = `Merge Status: ${statusText}`;
+      const info = document.createElement("p");
+      info.className = "muted";
+      info.textContent = `rows_merged=${summary.rows_merged ?? 0}, conflict_count=${summary.conflict_count ?? 0}, base_timestamp=${summary.base_timestamp ?? "—"}`;
+      box.appendChild(strong);
+      box.appendChild(info);
+      els.diffOutput.replaceChildren(box);
+      await refreshAll();
+      if (statusText === "CONFLICT") {
+        announce(`Merge stopped with ${summary.conflict_count} conflict(s). Inspect and resolve below.`, "error");
+      } else {
+        announce(`Merged ${els.diffSource.value} into ${els.diffTarget.value}.`, "ok");
+      }
+    } catch (err) {
+      els.diffOutput.textContent = err.message;
+      announce(err.message, "error");
+    }
+  });
+
+  // Boot
+  setupLightDismissFallback();
+  setupTabs();
+  refreshAll().catch((err) => announce(`Startup error: ${err.message}`, "error"));
+})();
