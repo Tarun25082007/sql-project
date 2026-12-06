@@ -413,10 +413,11 @@ input[aria-invalid="true"] {
 }
 
 table {
-  inline-size: 100%;
+  min-inline-size: 100%;
+  inline-size: max-content;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
 }
 
 caption {
@@ -438,7 +439,7 @@ thead {
 
 th,
 td {
-  padding: 0.55rem 0.75rem;
+  padding: 0.45rem 0.65rem;
   text-align: start;
   border-block-end: 1px solid #e2e8f0;
   vertical-align: top;
@@ -476,12 +477,20 @@ tbody tr:hover th {
 }
 
 .json-cell {
-  max-inline-size: 38ch;
+  min-inline-size: 28ch;
+  max-inline-size: 46ch;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-height: 1.35;
 }
 
 @container (width < 600px) {
+  .table-wrapper table {
+    inline-size: 100%;
+    min-inline-size: 0;
+  }
+
   .table-wrapper table,
   .table-wrapper caption,
   .table-wrapper thead,
@@ -665,7 +674,7 @@ dialog[open] {
 }
 
 dialog.dialog-wide[open] {
-  inline-size: min(920px, 94dvw);
+  inline-size: min(1040px, 94dvw);
 }
 
 dialog:modal {

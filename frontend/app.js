@@ -271,6 +271,8 @@
     const data = await api(`/api/branches?db=${encodeURIComponent(state.dbName)}`);
     state.branches = data.branches || [];
 
+    const prevDiffSource = els.diffSource.value;
+    const prevDiffTarget = els.diffTarget.value;
     const selectTargets = [els.selectBranch, els.newBranchParent, els.diffSource, els.diffTarget];
     for (const sel of selectTargets) {
       const prev = sel.value;
@@ -290,9 +292,11 @@
       state.branchId = "main";
     }
     els.selectBranch.value = state.branchId;
-    if (state.branches.length > 1) {
+    if (!state.branches.some((b) => b.branch_id === prevDiffSource) && state.branches.length > 1) {
       const nonMain = state.branches.find((b) => b.branch_id !== "main");
       if (nonMain) els.diffSource.value = nonMain.branch_id;
+    }
+    if (!state.branches.some((b) => b.branch_id === prevDiffTarget)) {
       els.diffTarget.value = "main";
     }
 
@@ -435,6 +439,7 @@
 
   async function runTimeTravel(tsValue) {
     if (!state.dbName || !state.tableName) return;
+    clearBanner();
     const tsParam = tsValue ? `&ts=${encodeURIComponent(tsValue)}` : "";
     const data = await api(
       `/api/time-travel?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}${tsParam}`
@@ -744,6 +749,7 @@
     state.dbName = els.selectDb.value;
     state.branchId = "main";
     els.ttTimestamp.value = "";
+    els.diffOutput.replaceChildren();
     populateTableSelect();
     await refreshAll();
   });
@@ -792,7 +798,12 @@
 
     const rowData = {};
     for (const inp of inputs) {
-      rowData[inp.name] = inp.value;
+      if (inp.type === "number" && inp.value !== "") {
+        const num = Number(inp.value);
+        rowData[inp.name] = Number.isFinite(num) ? num : inp.value;
+      } else {
+        rowData[inp.name] = inp.value;
+      }
     }
 
     try {
@@ -930,6 +941,15 @@
     radio.addEventListener("change", () => {
       els.conflictManualWrap.hidden = radio.value !== "MANUAL" || !radio.checked;
       els.conflictDialogError.hidden = true;
+      if (radio.checked && state.activeConflict) {
+        if (radio.value === "SOURCE") {
+          const snap = state.activeConflict.source_snapshot || state.activeConflict.base_snapshot || {};
+          els.conflictManualJson.value = JSON.stringify(snap, null, 2);
+        } else if (radio.value === "TARGET") {
+          const snap = state.activeConflict.target_snapshot || state.activeConflict.base_snapshot || {};
+          els.conflictManualJson.value = JSON.stringify(snap, null, 2);
+        }
+      }
     });
   }
   els.conflictDialogForm.addEventListener("submit", async (ev) => {
@@ -990,7 +1010,9 @@
           created_by: els.inputActor.value.trim() || "web_user",
         }),
       });
-      els.newBranchId.value = "";
+      els.createBranchForm.reset();
+      els.newBranchErr.hidden = true;
+      els.newBranchId.removeAttribute("aria-invalid");
       await refreshAll();
       announce("Branch created via stored procedure.", "ok");
     } catch (err) {
@@ -1049,14 +1071,16 @@
   });
 
   els.btnRunMerge.addEventListener("click", async () => {
+    const srcBranch = els.diffSource.value;
+    const tgtBranch = els.diffTarget.value;
     try {
       const res = await api("/api/merge", {
         method: "POST",
         body: JSON.stringify({
           db_name: state.dbName,
           table_name: state.tableName,
-          source_branch: els.diffSource.value,
-          target_branch: els.diffTarget.value,
+          source_branch: srcBranch,
+          target_branch: tgtBranch,
           actor: els.inputActor.value.trim() || "web_user",
         }),
       });
@@ -1075,7 +1099,7 @@
       if (statusText === "CONFLICT") {
         announce(`Merge stopped with ${summary.conflict_count} conflict(s). Inspect and resolve below.`, "error");
       } else {
-        announce(`Merged ${els.diffSource.value} into ${els.diffTarget.value}.`, "ok");
+        announce(`Merged ${srcBranch} into ${tgtBranch}.`, "ok");
       }
     } catch (err) {
       els.diffOutput.textContent = err.message;

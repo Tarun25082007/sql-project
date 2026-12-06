@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 import sys
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -374,6 +375,25 @@ class TemporalHandler(BaseHTTPRequestHandler):
             cur.close()
             conn.close()
 
+    @staticmethod
+    def _coerce_value(col_meta: dict[str, Any], raw_val: Any) -> Any:
+        if raw_val == "" and col_meta["nullable"]:
+            return None
+        if raw_val is None or not isinstance(raw_val, str):
+            return raw_val
+        dtype = (col_meta.get("data_type") or "").lower()
+        if dtype in ("int", "bigint", "smallint", "tinyint", "mediumint"):
+            try:
+                return int(raw_val)
+            except ValueError:
+                return raw_val
+        if dtype in ("decimal", "numeric", "float", "double"):
+            try:
+                return float(raw_val)
+            except ValueError:
+                return raw_val
+        return raw_val
+
     def _prepare_write_payload(
         self, cur, db_name: str, table_name: str, payload: dict[str, Any], include_pk: bool
     ) -> tuple[str, list[str], list[Any]]:
@@ -389,10 +409,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             if key == pk_col and not include_pk:
                 continue
             col_meta = valid_cols[key]
-            if raw_val == "" and col_meta["nullable"]:
-                vals.append(None)
-            else:
-                vals.append(raw_val)
+            vals.append(self._coerce_value(col_meta, raw_val))
             cols.append(key)
         return pk_col, cols, vals
 
@@ -514,7 +531,8 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     if str(r.get("entity_pk")) == str(pk_value) and isinstance(r.get("row_data"), dict):
                         base_row = dict(r["row_data"])
                         break
-                base_row[pk_col] = pk_value
+                meta_by_name = {c["name"]: c for c in db_mod.get_table_columns(cur, db_name, table_name)}
+                base_row[pk_col] = self._coerce_value(meta_by_name[pk_col], pk_value)
                 for c, v in zip(cols, vals):
                     base_row[c] = v
 
@@ -600,6 +618,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
         target_ts = _clean_ts(qs.get("ts"))
         if not db_name or not table_name:
             raise ValueError("Query parameters 'db' and 'table' are required")
+        if target_ts is not None:
+            try:
+                datetime.fromisoformat(target_ts)
+            except ValueError as exc:
+                raise ValueError(
+                    "Invalid timestamp format. Expected YYYY-MM-DD HH:MM:SS[.ffffff]."
+                ) from exc
 
         conn = db_mod.get_connection()
         cur = conn.cursor()
