@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Temporal Engine Console | MySQL 8.0+ Audit &amp; Time-Travel</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a href="#main-heading" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">TE</span>
+        <div>
+          <p class="brand-title">Temporal Engine Verification Console</p>
+          <p class="brand-subtitle">Universal MySQL 8.0+ Audit Ledger, Time-Travel &amp; Branching</p>
+        </div>
+      </div>
+
+      <div class="engine-status" id="engine-status" aria-live="polite">
+        <span class="status-pill" id="health-pill">Connecting to MySQL...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-shell">
+    <h1 id="main-heading" tabindex="-1">Database &amp; Branch Workbench</h1>
+
+    <!-- Centralized Accessible Live Regions -->
+    <div id="live-polite" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+    <div id="live-assertive" class="status-banner" role="alert" hidden></div>
+
+    <!-- Context Selector Bar -->
+    <section class="card selector-bar" aria-labelledby="context-heading">
+      <h2 id="context-heading" class="visually-hidden">Target Database, Table, Branch, and Actor Selector</h2>
+      <form id="context-form" class="selector-grid">
+        <div class="field">
+          <label for="select-db">Database</label>
+          <select id="select-db" name="db_name" required></select>
+        </div>
+
+        <div class="field">
+          <label for="select-table">Attached Table</label>
+          <select id="select-table" name="table_name" required></select>
+        </div>
+
+        <div class="field">
+          <label for="select-branch">Active Branch</label>
+          <select id="select-branch" name="branch_id" required></select>
+        </div>
+
+        <div class="field">
+          <label for="input-actor">Session Actor (<code>@temporal_actor</code>)</label>
+          <input
+            type="text"
+            id="input-actor"
+            name="actor"
+            value="dr_gowtham"
+            maxlength="120"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-describedby="actor-hint"
+          >
+          <span id="actor-hint" class="hint">Recorded in audit_ledger.acted_by</span>
+        </div>
+
+        <div class="selector-actions">
+          <button type="button" id="btn-refresh-all" class="btn btn-secondary">Refresh</button>
+          <button type="button" id="btn-open-attach" class="btn btn-primary">Attach Table</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Tabbed Functional Verification Workspace -->
+    <section class="tabs-shell" aria-labelledby="workspace-heading">
+      <h2 id="workspace-heading" class="visually-hidden">Engine Verification Modules</h2>
+
+      <div class="tablist scroller" role="tablist" aria-label="Temporal Engine Modules">
+        <button type="button" role="tab" id="tab-editor" aria-selected="true" tabindex="0" data-panel="panel-editor">
+          Live / Branch Editor
+        </button>
+        <button type="button" role="tab" id="tab-timetravel" aria-selected="false" tabindex="-1" data-panel="panel-timetravel">
+          Time-Travel Picker
+        </button>
+        <button type="button" role="tab" id="tab-branching" aria-selected="false" tabindex="-1" data-panel="panel-branching">
+          Branch Diff &amp; Merge
+        </button>
+        <button type="button" role="tab" id="tab-verifier" aria-selected="false" tabindex="-1" data-panel="panel-verifier">
+          Audit Hash Verifier
+        </button>
+      </div>
+
+      <!-- Panel 1: Live / Branch Editor -->
+      <div role="tabpanel" id="panel-editor" aria-labelledby="tab-editor" class="tab-panel">
+        <div class="panel-inner card">
+          <div class="panel-header">
+            <div>
+              <h3>Live / Branch Table View</h3>
+              <p class="muted" id="editor-source-label">Loading rows...</p>
+            </div>
+            <div class="panel-actions">
+              <button type="button" id="btn-add-row" class="btn btn-primary">Insert Row</button>
+            </div>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="editor-table-caption" class="table-wrapper">
+            <table id="editor-table">
+              <caption id="editor-table-caption">Current rows for the selected table and branch</caption>
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 2: Time-Travel Picker -->
+      <div role="tabpanel" id="panel-timetravel" aria-labelledby="tab-timetravel" class="tab-panel" hidden>
+        <div class="panel-inner card">
+          <div class="panel-header">
+            <div>
+              <h3>Point-in-Time Query (<code>sp_time_travel</code>)</h3>
+              <p class="muted">Reconstruct historical state at any microsecond (<code>DATETIME(6)</code>) across recursive branch lineage.</p>
+            </div>
+          </div>
+
+          <form id="timetravel-form" class="inline-form">
+            <div class="field grow">
+              <label for="tt-timestamp">Target Timestamp (<code>YYYY-MM-DD HH:MM:SS.ffffff</code>, blank = latest)</label>
+              <input
+                type="text"
+                id="tt-timestamp"
+                name="ts"
+                placeholder="2026-12-06 17:15:00.000000"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="tt-help"
+              >
+              <span id="tt-help" class="hint">Click any historical timestamp pill below to auto-fill.</span>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Run Time-Travel</button>
+              <button type="button" id="btn-tt-now" class="btn btn-secondary">Clear (Latest)</button>
+            </div>
+          </form>
+
+          <div class="timestamp-chips" id="tt-chips" aria-label="Recent audit timestamps"></div>
+
+          <div tabindex="0" role="region" aria-labelledby="tt-table-caption" class="table-wrapper">
+            <table id="tt-table">
+              <caption id="tt-table-caption">Point-in-time reconstructed table snapshot</caption>
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 3: Branch Diff & Merge -->
+      <div role="tabpanel" id="panel-branching" aria-labelledby="tab-branching" class="tab-panel" hidden>
+        <div class="panel-inner card">
+          <div class="panel-header">
+            <div>
+              <h3>Branching, Diff &amp; 3-Way Merge</h3>
+              <p class="muted" id="branch-cap-note">Checking installed branching &amp; merge stored procedures...</p>
+            </div>
+          </div>
+
+          <div class="split-grid">
+            <section class="subcard" aria-labelledby="branches-list-heading">
+              <h4 id="branches-list-heading">Registered Branches</h4>
+              <div tabindex="0" role="region" aria-labelledby="branches-table-caption" class="table-wrapper compact">
+                <table id="branches-table">
+                  <caption id="branches-table-caption">Branches registered for the active database</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Branch</th>
+                      <th scope="col">Parent</th>
+                      <th scope="col">Base Timestamp</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Created By</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+
+              <form id="create-branch-form" class="stacked-form" novalidate>
+                <h5>Create New Branch (<code>sp_create_branch</code>)</h5>
+                <div class="field">
+                  <label for="new-branch-id">Branch Name <span aria-hidden="true">*</span></label>
+                  <input
+                    type="text"
+                    id="new-branch-id"
+                    name="branch_id"
+                    required
+                    pattern="[a-zA-Z0-9_\-]{2,64}"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    aria-describedby="new-branch-err"
+                  >
+                  <span id="new-branch-err" class="field-error" hidden>Enter 2–64 letters, numbers, hyphens, or underscores.</span>
+                </div>
+                <div class="field">
+                  <label for="new-branch-parent">Parent Branch</label>
+                  <select id="new-branch-parent" name="parent_branch_id"></select>
+                </div>
+                <button type="submit" class="btn btn-primary">Create Branch</button>
+              </form>
+            </section>
+
+            <section class="subcard" aria-labelledby="diff-merge-heading">
+              <h4 id="diff-merge-heading">Diff &amp; Merge Controls</h4>
+              <form id="diff-merge-form" class="stacked-form">
+                <div class="field">
+                  <label for="diff-source">Source Branch</label>
+                  <select id="diff-source" name="source_branch"></select>
+                </div>
+                <div class="field">
+                  <label for="diff-target">Target Branch</label>
+                  <select id="diff-target" name="target_branch"></select>
+                </div>
+                <div class="form-actions">
+                  <button type="button" id="btn-run-diff" class="btn btn-secondary">Compare Diff</button>
+                  <button type="button" id="btn-run-merge" class="btn btn-primary">Merge Branches</button>
+                </div>
+              </form>
+
+              <div id="diff-output" class="output-box" aria-live="polite">
+                <p class="muted">Select source and target branches to inspect diff or execute a 3-way merge.</p>
+              </div>
+
+              <h5>Merge Conflicts Queue (<code>temporal_engine.merge_conflicts</code>)</h5>
+              <div tabindex="0" role="region" aria-labelledby="conflicts-table-caption" class="table-wrapper compact">
+                <table id="conflicts-table">
+                  <caption id="conflicts-table-caption">Detected 3-way merge conflicts</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">ID</th>
+                      <th scope="col">Table</th>
+                      <th scope="col">PK</th>
+                      <th scope="col">Source → Target</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 4: Audit Hash Verifier -->
+      <div role="tabpanel" id="panel-verifier" aria-labelledby="tab-verifier" class="tab-panel" hidden>
+        <div class="panel-inner card">
+          <div class="panel-header">
+            <div>
+              <h3>Cryptographic Audit Hash Verifier (<code>sp_verify_audit_chain</code>)</h3>
+              <p class="muted">Cursor-based row-by-row SHA-256 verification across the immutable append-only ledger.</p>
+            </div>
+            <div class="panel-actions">
+              <button type="button" id="btn-verify-chain" class="btn btn-primary">Verify Hash Chain</button>
+            </div>
+          </div>
+
+          <div id="verify-result-box" class="verify-card" aria-live="polite">
+            <p class="muted">Click "Verify Hash Chain" to audit the selected database.</p>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="ledger-table-caption" class="table-wrapper">
+            <table id="ledger-table">
+              <caption id="ledger-table-caption">Recent append-only audit_ledger entries with SHA-256 chain links</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Ledger ID</th>
+                  <th scope="col">Table</th>
+                  <th scope="col">PK</th>
+                  <th scope="col">Branch</th>
+                  <th scope="col">Op</th>
+                  <th scope="col">Actor</th>
+                  <th scope="col">Valid From</th>
+                  <th scope="col">Prev Hash</th>
+                  <th scope="col">Row Hash</th>
+                  <th scope="col">Row Data</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Native Modal Dialog: Insert / Update Row -->
+  <dialog id="row-dialog" aria-labelledby="row-dialog-title" closedby="any">
+    <div class="dialog-header">
+      <h1 id="row-dialog-title">Insert Row</h1>
+      <button type="button" id="row-dialog-close" class="btn-icon" aria-label="Close dialog">&times;</button>
+    </div>
+    <form id="row-dialog-form" class="dialog-body" novalidate>
+      <div id="row-dialog-fields"></div>
+      <p id="row-dialog-error" class="field-error" role="alert" hidden></p>
+      <div class="dialog-footer">
+        <button type="button" id="row-dialog-cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" id="row-dialog-submit" class="btn btn-primary">Save Row</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Delete Confirmation -->
+  <dialog id="delete-dialog" aria-labelledby="delete-dialog-title" closedby="closerequest">
+    <div class="dialog-header">
+      <h1 id="delete-dialog-title">Confirm Row Deletion</h1>
+    </div>
+    <form method="dialog" class="dialog-body">
+      <p id="delete-dialog-msg">Delete this row? The live row will be removed while its full snapshot remains preserved in <code>audit_ledger</code>.</p>
+      <div class="dialog-footer">
+        <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+        <button type="submit" value="confirm" class="btn btn-danger">Delete Row</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Attach Unregistered Table -->
+  <dialog id="attach-dialog" aria-labelledby="attach-dialog-title" closedby="any">
+    <div class="dialog-header">
+      <h1 id="attach-dialog-title">Attach Table to Temporal Engine</h1>
+      <button type="button" id="attach-dialog-close" class="btn-icon" aria-label="Close attach dialog">&times;</button>
+    </div>
+    <form id="attach-dialog-form" class="dialog-body">
+      <p class="muted">Calls <code>temporal_engine.sp_generate_attach_sql</code> and installs <code>AFTER INSERT / UPDATE / DELETE</code> audit triggers with zero target schema changes.</p>
+      <div class="field">
+        <label for="attach-candidate">Unattached Table</label>
+        <select id="attach-candidate" name="candidate"></select>
+      </div>
+      <div class="field">
+        <label for="attach-custom-db">Or Specify Database Name</label>
+        <input type="text" id="attach-custom-db" name="db_name" placeholder="e.g. demo_inventory_db" autocorrect="off" autocapitalize="none" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="attach-custom-table">Table Name</label>
+        <input type="text" id="attach-custom-table" name="table_name" placeholder="e.g. items" autocorrect="off" autocapitalize="none" spellcheck="false">
+      </div>
+      <p id="attach-dialog-error" class="field-error" role="alert" hidden></p>
+      <div class="dialog-footer">
+        <button type="button" id="attach-dialog-cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" class="btn btn-primary">Attach Triggers</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Record Valid-Time Timeline -->
+  <dialog id="timeline-dialog" class="dialog-wide" aria-labelledby="timeline-dialog-title" closedby="any">
+    <div class="dialog-header">
+      <h1 id="timeline-dialog-title">Record Valid-Time History</h1>
+      <button type="button" id="timeline-dialog-close" class="btn-icon" aria-label="Close timeline dialog">&times;</button>
+    </div>
+    <div class="dialog-body">
+      <p class="muted" id="timeline-subtitle"></p>
+      <div tabindex="0" role="region" aria-labelledby="timeline-table-caption" class="table-wrapper compact">
+        <table id="timeline-table">
+          <caption id="timeline-table-caption">Half-open [valid_from, valid_to) intervals from v_audit_timeline</caption>
+          <thead>
+            <tr>
+              <th scope="col">Ledger ID</th>
+              <th scope="col">Op</th>
+              <th scope="col">Actor</th>
+              <th scope="col">Valid From</th>
+              <th scope="col">Valid To</th>
+              <th scope="col">Row Data</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="dialog-footer">
+        <form method="dialog">
+          <button type="submit" value="close" class="btn btn-secondary" autofocus>Close</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
