@@ -52,7 +52,7 @@
         </div>
 
         <div class="field">
-          <label for="input-actor">Session Actor (<code>@temporal_actor</code>)</label>
+          <label for="input-actor">Edited By (<code>@temporal_actor</code>)</label>
           <input
             type="text"
             id="input-actor"
@@ -64,7 +64,7 @@
             spellcheck="false"
             aria-describedby="actor-hint"
           >
-          <span id="actor-hint" class="hint">Recorded in audit_ledger.acted_by</span>
+          <span id="actor-hint" class="hint">Attribution saved in <code>audit_ledger.acted_by</code></span>
         </div>
 
         <div class="selector-actions">
@@ -80,16 +80,16 @@
 
       <div class="tablist scroller" role="tablist" aria-label="Temporal Engine Modules">
         <button type="button" role="tab" id="tab-editor" aria-selected="true" tabindex="0" data-panel="panel-editor">
-          Live / Branch Editor
+          1. Live / Branch Editor
         </button>
         <button type="button" role="tab" id="tab-timetravel" aria-selected="false" tabindex="-1" data-panel="panel-timetravel">
-          Time-Travel Picker
+          2. Time-Travel
         </button>
         <button type="button" role="tab" id="tab-branching" aria-selected="false" tabindex="-1" data-panel="panel-branching">
-          Branch Diff &amp; Merge
+          3. Branches &amp; Merge
         </button>
         <button type="button" role="tab" id="tab-verifier" aria-selected="false" tabindex="-1" data-panel="panel-verifier">
-          Audit Hash Verifier
+          4. Audit Verifier
         </button>
       </div>
 
@@ -98,11 +98,11 @@
         <div class="panel-inner card">
           <div class="panel-header">
             <div>
-              <h3>Live / Branch Table View</h3>
+              <h3>Table Data Editor</h3>
               <p class="muted" id="editor-source-label">Loading rows...</p>
             </div>
             <div class="panel-actions">
-              <button type="button" id="btn-add-row" class="btn btn-primary">Insert Row</button>
+              <button type="button" id="btn-add-row" class="btn btn-primary">+ Insert Row</button>
             </div>
           </div>
 
@@ -121,14 +121,14 @@
         <div class="panel-inner card">
           <div class="panel-header">
             <div>
-              <h3>Point-in-Time Query (<code>sp_time_travel</code>)</h3>
-              <p class="muted">Reconstruct historical state at any microsecond (<code>DATETIME(6)</code>) across recursive branch lineage.</p>
+              <h3>Time-Travel Snapshot</h3>
+              <p class="muted">Inspect the exact state of this table at any past microsecond (<code>sp_time_travel</code>) without modifying live data.</p>
             </div>
           </div>
 
           <form id="timetravel-form" class="inline-form">
             <div class="field grow">
-              <label for="tt-timestamp">Target Timestamp (<code>YYYY-MM-DD HH:MM:SS.ffffff</code>, blank = latest)</label>
+              <label for="tt-timestamp">Target Timestamp (<code>YYYY-MM-DD HH:MM:SS.ffffff</code> — leave blank for latest)</label>
               <input
                 type="text"
                 id="tt-timestamp"
@@ -139,7 +139,7 @@
                 spellcheck="false"
                 aria-describedby="tt-help"
               >
-              <span id="tt-help" class="hint">Click any historical timestamp pill below to auto-fill.</span>
+              <span id="tt-help" class="hint">Tip: Click any recent audit timestamp below to jump directly to that moment.</span>
             </div>
             <div class="form-actions">
               <button type="submit" class="btn btn-primary">Run Time-Travel</button>
@@ -147,7 +147,10 @@
             </div>
           </form>
 
-          <div class="timestamp-chips" id="tt-chips" aria-label="Recent audit timestamps"></div>
+          <div class="chips-section">
+            <span class="chips-label">Quick Jump — Recent Audit Timestamps:</span>
+            <div class="timestamp-chips" id="tt-chips" aria-label="Recent audit timestamps"></div>
+          </div>
 
           <div tabindex="0" role="region" aria-labelledby="tt-table-caption" class="table-wrapper">
             <table id="tt-table">
@@ -164,8 +167,9 @@
         <div class="panel-inner card">
           <div class="panel-header">
             <div>
-              <h3>Branching, Diff &amp; 3-Way Merge</h3>
-              <p class="muted" id="branch-cap-note">Checking installed branching &amp; merge stored procedures...</p>
+              <h3>Branches, Diff &amp; 3-Way Merge</h3>
+              <p class="muted">Create isolated branches for draft edits, compare differences side-by-side, and merge changes safely with conflict detection.</p>
+              <p class="muted small-cap" id="branch-cap-note">Checking installed branching &amp; merge stored procedures...</p>
             </div>
           </div>
 
@@ -190,7 +194,7 @@
               </div>
 
               <form id="create-branch-form" class="stacked-form" novalidate>
-                <h5>Create New Branch (<code>sp_create_branch</code>)</h5>
+                <h5>Create New Branch</h5>
                 <div class="field">
                   <label for="new-branch-id">Branch Name <span aria-hidden="true">*</span></label>
                   <input
@@ -215,14 +219,14 @@
             </section>
 
             <section class="subcard" aria-labelledby="diff-merge-heading">
-              <h4 id="diff-merge-heading">Diff &amp; Merge Controls</h4>
+              <h4 id="diff-merge-heading">Compare &amp; Merge (Source &rarr; Target)</h4>
               <form id="diff-merge-form" class="stacked-form">
                 <div class="field">
-                  <label for="diff-source">Source Branch</label>
+                  <label for="diff-source">Source Branch (changes from)</label>
                   <select id="diff-source" name="source_branch"></select>
                 </div>
                 <div class="field">
-                  <label for="diff-target">Target Branch</label>
+                  <label for="diff-target">Target Branch (merge into)</label>
                   <select id="diff-target" name="target_branch"></select>
                 </div>
                 <div class="form-actions">
@@ -235,7 +239,7 @@
                 <p class="muted">Select source and target branches to inspect diff or execute a 3-way merge.</p>
               </div>
 
-              <h5>Merge Conflicts Queue (<code>temporal_engine.merge_conflicts</code>)</h5>
+              <h5>Merge Conflicts</h5>
               <div tabindex="0" role="region" aria-labelledby="conflicts-table-caption" class="table-wrapper compact">
                 <table id="conflicts-table">
                   <caption id="conflicts-table-caption">Detected 3-way merge conflicts</caption>
@@ -262,8 +266,8 @@
         <div class="panel-inner card">
           <div class="panel-header">
             <div>
-              <h3>Cryptographic Audit Hash Verifier (<code>sp_verify_audit_chain</code>)</h3>
-              <p class="muted">Cursor-based row-by-row SHA-256 verification across the immutable append-only ledger.</p>
+              <h3>Tamper-Evident Audit Log &amp; Hash Verifier</h3>
+              <p class="muted">Every write is chained with SHA-256 hashes. Verify row-by-row via <code>sp_verify_audit_chain</code> that no history was altered.</p>
             </div>
             <div class="panel-actions">
               <button type="button" id="btn-verify-chain" class="btn btn-primary">Verify Hash Chain</button>

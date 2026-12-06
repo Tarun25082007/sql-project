@@ -118,6 +118,20 @@
     return String(value);
   }
 
+  function formatJsonCell(value) {
+    if (value === null || value === undefined) return "—";
+    if (typeof value === "object") return JSON.stringify(value, null, 2);
+    const str = String(value).trim();
+    if (str.startsWith("{") || str.startsWith("[")) {
+      try {
+        return JSON.stringify(JSON.parse(str), null, 2);
+      } catch {
+        return str;
+      }
+    }
+    return str;
+  }
+
   function createCell(tag, text, className = "", label = "") {
     const el = document.createElement(tag);
     if (tag === "th") el.scope = "row";
@@ -125,6 +139,17 @@
     if (label) el.dataset.label = label;
     el.textContent = text;
     return el;
+  }
+
+  function createBadgeCell(text, label = "", prefix = "status") {
+    const td = document.createElement("td");
+    if (label) td.dataset.label = label;
+    const span = document.createElement("span");
+    const safe = String(text || "").replace(/[^a-zA-Z0-9_-]/g, "_");
+    span.className = `${prefix}-badge ${prefix}-${safe}`;
+    span.textContent = text;
+    td.appendChild(span);
+    return td;
   }
 
   // Fallback for browsers without native <dialog closedby="any">
@@ -308,7 +333,7 @@
       tr.appendChild(createCell("th", b.branch_id, "mono", "Branch"));
       tr.appendChild(createCell("td", b.parent_branch_id || "—", "mono", "Parent"));
       tr.appendChild(createCell("td", b.base_timestamp, "mono", "Base Timestamp"));
-      tr.appendChild(createCell("td", b.status, "", "Status"));
+      tr.appendChild(createBadgeCell(b.status, "Status"));
       tr.appendChild(createCell("td", b.created_by || "—", "", "Created By"));
 
       const tdAct = document.createElement("td");
@@ -356,8 +381,8 @@
     const cols = schemaRes.columns.map((c) => c.name);
     const isLive = rowsRes.source === "live_table";
     els.editorSourceLabel.textContent = isLive
-      ? `Showing live MySQL table ${state.dbName}.${state.tableName} (branch: main)`
-      : `Showing reconstructed state via sp_time_travel on branch '${state.branchId}'`;
+      ? `Viewing live MySQL table ${state.dbName}.${state.tableName} (branch: main)`
+      : `Viewing isolated branch '${state.branchId}' on ${state.dbName}.${state.tableName} (changes stored in audit_ledger)`;
 
     const thead = els.editorTable.querySelector("thead");
     const tbody = els.editorTable.querySelector("tbody");
@@ -485,7 +510,7 @@
       tr.appendChild(opTd);
       tr.appendChild(createCell("td", escapeText(r.acted_by), "", "acted_by"));
       tr.appendChild(createCell("td", escapeText(r.valid_from), "mono", "valid_from"));
-      tr.appendChild(createCell("td", escapeText(r.row_data), "mono json-cell", "row_data"));
+      tr.appendChild(createCell("td", formatJsonCell(r.row_data), "mono json-cell", "row_data"));
       tbody.appendChild(tr);
     }
     announce(`Time-travel returned ${rows.length} rows.`);
@@ -541,7 +566,7 @@
       tr.appendChild(createCell("td", e.valid_from, "mono", "Valid From"));
       tr.appendChild(createCell("td", `${String(e.prev_row_hash).slice(0, 12)}…`, "mono", "Prev Hash"));
       tr.appendChild(createCell("td", `${String(e.row_hash).slice(0, 12)}…`, "mono", "Row Hash"));
-      tr.appendChild(createCell("td", escapeText(e.row_data), "mono json-cell", "Row Data"));
+      tr.appendChild(createCell("td", formatJsonCell(e.row_data), "mono json-cell", "Row Data"));
       tbody.appendChild(tr);
     }
   }
@@ -589,7 +614,7 @@
       tr.appendChild(createCell("td", c.table_name, "mono", "Table"));
       tr.appendChild(createCell("td", c.entity_pk, "mono", "PK"));
       tr.appendChild(createCell("td", `${c.source_branch} → ${c.target_branch}`, "mono", "Source → Target"));
-      tr.appendChild(createCell("td", c.status, "", "Status"));
+      tr.appendChild(createBadgeCell(c.status, "Status"));
 
       const tdAct = document.createElement("td");
       tdAct.dataset.label = "Action";
@@ -724,7 +749,7 @@
       tr.appendChild(createCell("td", iv.acted_by, "", "Actor"));
       tr.appendChild(createCell("td", iv.valid_from, "mono", "Valid From"));
       tr.appendChild(createCell("td", iv.valid_to, "mono", "Valid To"));
-      tr.appendChild(createCell("td", escapeText(iv.row_data), "mono json-cell", "Row Data"));
+      tr.appendChild(createCell("td", formatJsonCell(iv.row_data), "mono json-cell", "Row Data"));
       tbody.appendChild(tr);
     }
     els.timelineDialog.showModal();
@@ -1056,10 +1081,10 @@
       for (const r of diffRows) {
         const tr = document.createElement("tr");
         tr.appendChild(createCell("th", escapeText(r.entity_pk), "mono", "PK"));
-        tr.appendChild(createCell("td", escapeText(r.diff_status), "mono", "Status"));
-        tr.appendChild(createCell("td", escapeText(r.base_snapshot), "mono json-cell", "Base Snapshot"));
-        tr.appendChild(createCell("td", escapeText(r.source_snapshot), "mono json-cell", "Source Snapshot"));
-        tr.appendChild(createCell("td", escapeText(r.target_snapshot), "mono json-cell", "Target Snapshot"));
+        tr.appendChild(createBadgeCell(escapeText(r.diff_status), "Status"));
+        tr.appendChild(createCell("td", formatJsonCell(r.base_snapshot), "mono json-cell", "Base Snapshot"));
+        tr.appendChild(createCell("td", formatJsonCell(r.source_snapshot), "mono json-cell", "Source Snapshot"));
+        tr.appendChild(createCell("td", formatJsonCell(r.target_snapshot), "mono json-cell", "Target Snapshot"));
         tbody.appendChild(tr);
       }
       tbl.appendChild(tbody);
