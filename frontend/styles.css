@@ -184,12 +184,16 @@ h3, h4, h5 {
 }
 
 .status-banner {
+  position: sticky;
+  inset-block-start: 0.75rem;
+  z-index: 20;
   padding: 0.75rem 1rem;
   border-radius: var(--radius);
   border: 1px solid var(--danger);
   background: var(--danger-bg);
   color: var(--danger);
   font-weight: 600;
+  box-shadow: 0 4px 14px rgb(15 23 42 / 0.12);
 }
 
 .status-banner[data-kind="ok"] {
@@ -421,6 +425,8 @@ table {
 }
 
 caption {
+  position: sticky;
+  inset-inline-start: 0;
   text-align: start;
   padding: 0.55rem 0.75rem;
   font-weight: 600;
@@ -451,11 +457,20 @@ thead th {
   white-space: nowrap;
 }
 
+thead th:first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 3;
+  background: #f1f5f9;
+  border-inline-end: 1px solid var(--border);
+}
+
 tbody th {
   position: sticky;
   inset-inline-start: 0;
   z-index: 1;
   background: var(--surface);
+  border-inline-end: 1px solid #e2e8f0;
   font-weight: 600;
 }
 
@@ -485,7 +500,7 @@ tbody tr:hover th {
   line-height: 1.35;
 }
 
-@container (width < 600px) {
+@container (width < 480px) {
   .table-wrapper table {
     inline-size: 100%;
     min-inline-size: 0;
@@ -585,6 +600,10 @@ tbody tr:hover th {
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--surface);
+}
+
+.output-box:empty {
+  display: none;
 }
 
 .verify-card[data-status="VALID"] {

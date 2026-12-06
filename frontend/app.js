@@ -1057,9 +1057,9 @@
         const tr = document.createElement("tr");
         tr.appendChild(createCell("th", escapeText(r.entity_pk), "mono", "PK"));
         tr.appendChild(createCell("td", escapeText(r.diff_status), "mono", "Status"));
-        tr.appendChild(createCell("td", escapeText(r.base_snapshot), "mono", "Base Snapshot"));
-        tr.appendChild(createCell("td", escapeText(r.source_snapshot), "mono", "Source Snapshot"));
-        tr.appendChild(createCell("td", escapeText(r.target_snapshot), "mono", "Target Snapshot"));
+        tr.appendChild(createCell("td", escapeText(r.base_snapshot), "mono json-cell", "Base Snapshot"));
+        tr.appendChild(createCell("td", escapeText(r.source_snapshot), "mono json-cell", "Source Snapshot"));
+        tr.appendChild(createCell("td", escapeText(r.target_snapshot), "mono json-cell", "Target Snapshot"));
         tbody.appendChild(tr);
       }
       tbl.appendChild(tbody);
