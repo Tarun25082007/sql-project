@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -16,6 +17,40 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import db as db_mod  # noqa: E402
+
+
+REQUIRED_SCRIPTS = (
+    "01_engine_schema.sql",
+    "02_engine_triggers_hash.sql",
+    "03_engine_time_travel_attach.sql",
+)
+OPTIONAL_SCRIPTS = (
+    "04_branch_sps.sql",
+    "05_diff_merge_sps.sql",
+    "06_seed.sql",
+)
+
+
+def verify_prerequisites(cur, root_dir: Path, with_qa: bool) -> None:
+    """Verify MySQL >= 8.0 and required SQL scripts exist before dropping any databases."""
+    cur.execute("SELECT VERSION()")
+    row = cur.fetchone()
+    version_str = str(row[0]) if row else ""
+    match = re.match(r"^(\d+)", version_str)
+    major = int(match.group(1)) if match else 0
+    if major < 8:
+        raise RuntimeError(f"MySQL 8.0+ is required; connected server reports '{version_str}'.")
+
+    missing_required = [fname for fname in REQUIRED_SCRIPTS if not (root_dir / fname).is_file()]
+    if missing_required:
+        raise FileNotFoundError(
+            "Missing required SQL engine script(s): "
+            + ", ".join(missing_required)
+            + ". Reconcile branches/worktrees before running setup_db.py."
+        )
+
+    if with_qa and not (root_dir / "test_suite.sql").is_file():
+        raise FileNotFoundError("Missing test_suite.sql in repository root (required when --with-qa is set).")
 
 
 def main() -> int:
@@ -34,20 +69,22 @@ def main() -> int:
     )
     cur = conn.cursor()
     try:
+        try:
+            verify_prerequisites(cur, ROOT_DIR, args.with_qa)
+        except (FileNotFoundError, RuntimeError) as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
+
         if args.fresh:
             for d in ("temporal_engine", "rx_audit_db", "demo_inventory_db", "qa_temporal_db"):
                 cur.execute(f"DROP DATABASE IF EXISTS `{d}`")
             print("[SETUP] Dropped existing showcase/engine databases.")
 
-        ordered_scripts = [
-            "01_engine_schema.sql",
-            "02_engine_triggers_hash.sql",
-            "03_engine_time_travel_attach.sql",
-            "04_branch_sps.sql",
-            "05_diff_merge_sps.sql",
-            "06_seed.sql",
-        ]
-        for fname in ordered_scripts:
+        for fname in REQUIRED_SCRIPTS:
+            db_mod.execute_sql_script(cur, ROOT_DIR / fname)
+            print(f"[SETUP] Executed {fname}")
+
+        for fname in OPTIONAL_SCRIPTS:
             path = ROOT_DIR / fname
             if not path.is_file():
                 print(f"[SETUP] Skipping absent optional file: {fname}")
@@ -57,12 +94,22 @@ def main() -> int:
 
         if args.with_qa:
             qa_path = ROOT_DIR / "test_suite.sql"
-            res_sets = db_mod.execute_sql_script(cur, qa_path)
+            qa_failed = False
+            try:
+                res_sets = db_mod.execute_sql_script(cur, qa_path)
+            except Exception as exc:
+                print(f"[ERROR] QA execution failed: {exc}", file=sys.stderr)
+                return 1
             print(f"[QA] Executed test_suite.sql ({len(res_sets)} result sets)")
             for rset in res_sets:
                 if rset and len(rset[0]) == 4 and rset[0][2] in ("PASS", "FAIL"):
                     for row in rset:
                         print(f"  [{row[2]}] {row[1]} ({row[3]})")
+                        if row[2] != "PASS":
+                            qa_failed = True
+            if qa_failed:
+                print("[ERROR] One or more SQL QA assertions returned FAIL.", file=sys.stderr)
+                return 1
     finally:
         cur.close()
         conn.close()

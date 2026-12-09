@@ -1,10 +1,10 @@
 @echo off
-setlocal
+setlocal enabledelayedexpansion
 
 cd /d "%~dp0"
 
-REM 1. Check if python is available
-where python >nul 2>&1
+REM 1. Check if python is available (avoid Windows Store alias match via where)
+python --version >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] Python was not found in your PATH.
     echo Please install Python 3.10+ and ensure it is added to the system PATH.
@@ -24,7 +24,27 @@ if not exist ".env" (
     )
 )
 
-REM 3. Check for mysql.connector
+REM 3. Resolve API_HOST and API_PORT from .env (default 127.0.0.1 / 8000)
+set "API_HOST=127.0.0.1"
+set "API_PORT=8000"
+if exist ".env" (
+    for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
+        set "ENV_KEY=%%~A"
+        set "ENV_VAL=%%~B"
+        set "ENV_KEY=!ENV_KEY: =!"
+        if defined ENV_VAL (
+            set "ENV_VAL=!ENV_VAL:"=!"
+            set "ENV_VAL=!ENV_VAL:'=!"
+            set "ENV_VAL=!ENV_VAL: =!"
+        )
+        if /i "!ENV_KEY!"=="API_HOST" if defined ENV_VAL set "API_HOST=!ENV_VAL!"
+        if /i "!ENV_KEY!"=="API_PORT" if defined ENV_VAL set "API_PORT=!ENV_VAL!"
+    )
+)
+set "PROBE_HOST=%API_HOST%"
+if "%PROBE_HOST%"=="0.0.0.0" set "PROBE_HOST=127.0.0.1"
+
+REM 4. Check for mysql.connector
 python -c "import mysql.connector" >nul 2>&1
 if errorlevel 1 (
     echo [INFO] mysql.connector not found. Installing requirements...
@@ -36,10 +56,10 @@ if errorlevel 1 (
     )
 )
 
-REM 4. Wait for port 8000 to bind, then open browser
-start "" powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 30;$i++){try{$c=New-Object Net.Sockets.TcpClient('127.0.0.1',8000);$c.Close();Start-Process 'http://127.0.0.1:8000';break}catch{Start-Sleep -Milliseconds 300}}"
+REM 5. Wait for API_PORT to bind, then open browser
+start "" powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 30;$i++){try{$c=New-Object Net.Sockets.TcpClient('%PROBE_HOST%',%API_PORT%);$c.Close();Start-Process 'http://%PROBE_HOST%:%API_PORT%';break}catch{Start-Sleep -Milliseconds 300}}"
 
-REM 5. Run the app
+REM 6. Run the app
 python backend\app.py
 
 REM 6. Check error level

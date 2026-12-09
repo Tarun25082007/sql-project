@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
+import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -41,46 +44,75 @@ class TemporalApiIntegrationTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def _req(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict | str]:
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json"} if body is not None else {}
+    def _req(
+        self,
+        method: str,
+        path: str,
+        body: dict | bytes | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict | str, dict[str, str]]:
+        if isinstance(body, bytes):
+            data = body
+        elif body is not None:
+            data = json.dumps(body).encode("utf-8")
+        else:
+            data = None
+        headers: dict[str, str] = {}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        if extra_headers:
+            headers.update(extra_headers)
         req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 raw = resp.read().decode("utf-8")
                 ctype = resp.headers.get("Content-Type", "")
-                return resp.status, (json.loads(raw) if "application/json" in ctype else raw)
+                resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+                return resp.status, (json.loads(raw) if "application/json" in ctype else raw), resp_headers
         except urllib.error.HTTPError as err:
             raw = err.read().decode("utf-8")
-            return err.code, json.loads(raw)
+            resp_headers = {k.lower(): v for k, v in err.headers.items()}
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = raw
+            return err.code, parsed, resp_headers
 
     def test_01_static_assets_and_health(self) -> None:
         for asset in ("/", "/styles.css", "/app.js"):
-            code, body = self._req("GET", asset)
+            code, body, hdrs = self._req("GET", asset)
             self.assertEqual(code, 200)
             self.assertGreater(len(body), 100)
+            self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+            self.assertEqual(hdrs.get("x-frame-options"), "DENY")
+            self.assertEqual(hdrs.get("referrer-policy"), "no-referrer")
+            if asset == "/":
+                self.assertIn("content-security-policy", hdrs)
 
-        code, health = self._req("GET", "/api/health")
+        code, health, _ = self._req("GET", "/api/health")
         self.assertEqual(code, 200)
         self.assertTrue(health["capabilities"]["core_temporal_engine"])
 
     def test_02_databases_schema_and_seeded_rows(self) -> None:
-        code, dbs = self._req("GET", "/api/databases")
+        code, dbs, _ = self._req("GET", "/api/databases")
         self.assertEqual(code, 200)
         names = {(r["db_name"], r["table_name"]) for r in dbs["registered"]}
         self.assertIn(("rx_audit_db", "prescriptions"), names)
         self.assertIn(("demo_inventory_db", "items"), names)
 
-        code, schema = self._req("GET", "/api/schema?db=rx_audit_db&table=prescriptions")
+        code, schema, _ = self._req("GET", "/api/schema?db=rx_audit_db&table=prescriptions")
         self.assertEqual(code, 200)
         self.assertEqual(schema["pk_column"], "prescription_id")
 
-        code, rows = self._req("GET", "/api/rows?db=rx_audit_db&table=prescriptions&branch=main")
+        code, rows, _ = self._req("GET", "/api/rows?db=rx_audit_db&table=prescriptions&branch=main")
         self.assertEqual(code, 200)
         self.assertGreaterEqual(len(rows["rows"]), 3)
+        self.assertIn("truncated", rows)
+        self.assertEqual(rows["limit"], 250)
 
     def test_03_crud_timeline_time_travel_and_verify_chain(self) -> None:
-        code, ins = self._req(
+        sku = f"UT-ITEM-{int(time.time() * 1000)}"
+        code, ins, _ = self._req(
             "POST",
             "/api/rows",
             {
@@ -90,7 +122,7 @@ class TemporalApiIntegrationTests(unittest.TestCase):
                 "actor": "unittest_actor",
                 "data": {
                     "warehouse_id": 1,
-                    "sku": "UT-ITEM-01",
+                    "sku": sku,
                     "item_name": "UnitTest Syringe",
                     "stock": 40,
                     "unit_price": "3.25",
@@ -100,53 +132,54 @@ class TemporalApiIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 201)
         new_pk = ins["inserted_pk"]
 
-        code, upd = self._req(
-            "PUT",
-            "/api/rows",
-            {
-                "db_name": "demo_inventory_db",
-                "table_name": "items",
-                "branch_id": "main",
-                "actor": "unittest_actor",
-                "pk_value": new_pk,
-                "data": {"stock": 55},
-            },
-        )
-        self.assertEqual(code, 200)
-        self.assertEqual(upd["updated_rows"], 1)
+        try:
+            code, upd, _ = self._req(
+                "PUT",
+                "/api/rows",
+                {
+                    "db_name": "demo_inventory_db",
+                    "table_name": "items",
+                    "branch_id": "main",
+                    "actor": "unittest_actor",
+                    "pk_value": new_pk,
+                    "data": {"stock": 55},
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(upd["updated_rows"], 1)
 
-        code, tl = self._req("GET", f"/api/timeline?db=demo_inventory_db&table=items&pk={new_pk}&branch=main")
-        self.assertEqual(code, 200)
-        self.assertEqual(len(tl["intervals"]), 2)
+            code, tl, _ = self._req("GET", f"/api/timeline?db=demo_inventory_db&table=items&pk={new_pk}&branch=main")
+            self.assertEqual(code, 200)
+            self.assertEqual(len(tl["intervals"]), 2)
+        finally:
+            code, dlt, _ = self._req(
+                "DELETE",
+                "/api/rows",
+                {
+                    "db_name": "demo_inventory_db",
+                    "table_name": "items",
+                    "branch_id": "main",
+                    "actor": "unittest_actor",
+                    "pk_value": new_pk,
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(dlt["deleted_rows"], 1)
 
-        code, dlt = self._req(
-            "DELETE",
-            "/api/rows",
-            {
-                "db_name": "demo_inventory_db",
-                "table_name": "items",
-                "branch_id": "main",
-                "actor": "unittest_actor",
-                "pk_value": new_pk,
-            },
-        )
-        self.assertEqual(code, 200)
-        self.assertEqual(dlt["deleted_rows"], 1)
-
-        code, tt = self._req("GET", "/api/time-travel?db=rx_audit_db&table=prescriptions&branch=main")
+        code, tt, _ = self._req("GET", "/api/time-travel?db=rx_audit_db&table=prescriptions&branch=main")
         self.assertEqual(code, 200)
         self.assertGreaterEqual(len(tt["rows"]), 3)
 
         for db_name in ("rx_audit_db", "demo_inventory_db"):
-            code, vc = self._req("GET", f"/api/verify-chain?db={db_name}")
+            code, vc, _ = self._req("GET", f"/api/verify-chain?db={db_name}")
             self.assertEqual(code, 200)
             self.assertEqual(vc["chain_status"], "VALID")
 
     def test_04_branch_close_and_optional_diff_merge(self) -> None:
-        _, health = self._req("GET", "/api/health")
+        _, health, _ = self._req("GET", "/api/health")
         caps = health["capabilities"]
         if not (caps.get("branch_create") and caps.get("branch_close") and caps.get("branch_diff") and caps.get("branch_merge")):
-            code, res = self._req(
+            code, res, _ = self._req(
                 "POST",
                 "/api/branches",
                 {"db_name": "rx_audit_db", "branch_id": "ut_b1", "parent_branch_id": "main"},
@@ -155,25 +188,15 @@ class TemporalApiIntegrationTests(unittest.TestCase):
             self.assertIn("missing_procedure", res)
             return
 
-        branch_name = "ut_rx_branch"
-        # Ensure branch is created cleanly
-        code, br = self._req(
+        branch_name = f"ut_rx_{int(time.time() * 1000)}"
+        code, br, _ = self._req(
             "POST",
             "/api/branches",
             {"db_name": "rx_audit_db", "branch_id": branch_name, "parent_branch_id": "main", "created_by": "unittest"},
         )
-        if code == 422:
-            # Already exists from an earlier run; create unique one
-            import time
-            branch_name = f"ut_rx_{int(time.time())}"
-            code, br = self._req(
-                "POST",
-                "/api/branches",
-                {"db_name": "rx_audit_db", "branch_id": branch_name, "parent_branch_id": "main", "created_by": "unittest"},
-            )
         self.assertEqual(code, 201, br)
 
-        code, closed = self._req(
+        code, closed, _ = self._req(
             "POST",
             "/api/branches/close",
             {"db_name": "rx_audit_db", "branch_id": branch_name},
@@ -182,14 +205,13 @@ class TemporalApiIntegrationTests(unittest.TestCase):
         self.assertEqual(closed["results"][0][0]["status"], "CLOSED")
 
     def test_05_conflict_detection_and_manual_resolution(self) -> None:
-        _, health = self._req("GET", "/api/health")
+        _, health, _ = self._req("GET", "/api/health")
         caps = health["capabilities"]
         if not (caps.get("branch_create") and caps.get("branch_record_change") and caps.get("branch_merge") and caps.get("conflict_resolve")):
             return
 
-        import time
         # Create an item on main, branch off, edit on both main and branch -> CONFLICT -> MANUAL resolve -> MERGED
-        code, ins = self._req(
+        code, ins, _ = self._req(
             "POST",
             "/api/rows",
             {
@@ -197,70 +219,262 @@ class TemporalApiIntegrationTests(unittest.TestCase):
                 "table_name": "items",
                 "branch_id": "main",
                 "actor": "ut_seed",
-                "data": {"warehouse_id": 1, "sku": f"CONF-{int(time.time())}", "item_name": "Conflict Test Item", "stock": 50, "unit_price": "10.00"},
+                "data": {"warehouse_id": 1, "sku": f"CONF-{int(time.time() * 1000)}", "item_name": "Conflict Test Item", "stock": 50, "unit_price": "10.00"},
             },
         )
         self.assertEqual(code, 201, ins)
         pk_val = ins["inserted_pk"]
 
-        branch_id = f"ut_conf_{pk_val}"
-        code, _ = self._req(
-            "POST",
-            "/api/branches",
-            {"db_name": "demo_inventory_db", "branch_id": branch_id, "parent_branch_id": "main", "created_by": "ut"},
-        )
-        self.assertEqual(code, 201)
+        try:
+            branch_id = f"ut_conf_{pk_val}"
+            code, _, _ = self._req(
+                "POST",
+                "/api/branches",
+                {"db_name": "demo_inventory_db", "branch_id": branch_id, "parent_branch_id": "main", "created_by": "ut"},
+            )
+            self.assertEqual(code, 201)
 
-        time.sleep(0.05)
-        code, _ = self._req(
-            "PUT",
+            time.sleep(0.05)
+            code, _, _ = self._req(
+                "PUT",
+                "/api/rows",
+                {"db_name": "demo_inventory_db", "table_name": "items", "branch_id": "main", "actor": "ut_main", "pk_value": pk_val, "data": {"stock": 60}},
+            )
+            self.assertEqual(code, 200)
+
+            time.sleep(0.05)
+            code, _, _ = self._req(
+                "PUT",
+                "/api/rows",
+                {"db_name": "demo_inventory_db", "table_name": "items", "branch_id": branch_id, "actor": "ut_branch", "pk_value": pk_val, "data": {"stock": 80}},
+            )
+            self.assertEqual(code, 200)
+
+            code, m1, _ = self._req(
+                "POST",
+                "/api/merge",
+                {"db_name": "demo_inventory_db", "table_name": "items", "source_branch": branch_id, "target_branch": "main", "actor": "ut_merger"},
+            )
+            self.assertEqual(code, 200, m1)
+            self.assertEqual(m1["results"][0][0]["merge_status"], "CONFLICT")
+
+            code, confs, _ = self._req("GET", "/api/conflicts?db=demo_inventory_db")
+            self.assertEqual(code, 200)
+            open_c = [c for c in confs["conflicts"] if c["source_branch"] == branch_id and str(c["entity_pk"]) == str(pk_val) and c["status"] == "OPEN"]
+            self.assertEqual(len(open_c), 1)
+            cid = open_c[0]["conflict_id"]
+
+            manual_snap = dict(open_c[0]["source_snapshot"])
+            manual_snap["stock"] = 70
+            code, res, _ = self._req(
+                "POST",
+                "/api/conflicts/resolve",
+                {"conflict_id": cid, "resolution_choice": "MANUAL", "manual_snapshot": manual_snap, "actor": "ut_resolver"},
+            )
+            self.assertEqual(code, 200, res)
+
+            code, m2, _ = self._req(
+                "POST",
+                "/api/merge",
+                {"db_name": "demo_inventory_db", "table_name": "items", "source_branch": branch_id, "target_branch": "main", "actor": "ut_merger"},
+            )
+            self.assertEqual(code, 200, m2)
+            self.assertEqual(m2["results"][0][0]["merge_status"], "MERGED")
+
+            code, vc, _ = self._req("GET", "/api/verify-chain?db=demo_inventory_db")
+            self.assertEqual(code, 200)
+            self.assertEqual(vc["chain_status"], "VALID")
+        finally:
+            self._req(
+                "DELETE",
+                "/api/rows",
+                {
+                    "db_name": "demo_inventory_db",
+                    "table_name": "items",
+                    "branch_id": "main",
+                    "actor": "ut_cleanup",
+                    "pk_value": pk_val,
+                },
+            )
+
+    def test_06_security_path_traversal_csrf_and_limits(self) -> None:
+        # Path traversal & prefix bypass must return 404
+        for bad_path in ("/../backend/app.py", "/%2e%2e/backend/app.py", "/../frontend_secrets/x.txt"):
+            code, _, _ = self._req("GET", bad_path)
+            self.assertEqual(code, 404, bad_path)
+
+        # Missing/wrong Content-Type on mutation must return 415
+        code, _, _ = self._req(
+            "POST",
             "/api/rows",
-            {"db_name": "demo_inventory_db", "table_name": "items", "branch_id": "main", "actor": "ut_main", "pk_value": pk_val, "data": {"stock": 60}},
+            body=b'{"db_name":"rx_audit_db"}',
+            extra_headers={"Content-Type": "text/plain"},
         )
-        self.assertEqual(code, 200)
+        self.assertEqual(code, 415)
 
-        time.sleep(0.05)
-        code, _ = self._req(
-            "PUT",
+        # Cross-origin Origin header must return 403
+        code, _, _ = self._req(
+            "POST",
             "/api/rows",
-            {"db_name": "demo_inventory_db", "table_name": "items", "branch_id": branch_id, "actor": "ut_branch", "pk_value": pk_val, "data": {"stock": 80}},
+            body={"db_name": "rx_audit_db"},
+            extra_headers={"Origin": "https://evil.example"},
         )
+        self.assertEqual(code, 403)
+
+        # Body > 1 MiB must return 413
+        oversized = b'{"pad":"' + (b"a" * (api_app.MAX_REQUEST_BODY_BYTES + 32)) + b'"}'
+        code, _, _ = self._req("POST", "/api/rows", body=oversized)
+        self.assertEqual(code, 413)
+
+        # Security headers on JSON API response as well
+        code, _, hdrs = self._req("GET", "/api/health")
         self.assertEqual(code, 200)
+        self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+        self.assertEqual(hdrs.get("x-frame-options"), "DENY")
+        self.assertEqual(hdrs.get("referrer-policy"), "no-referrer")
 
-        code, m1 = self._req(
-            "POST",
-            "/api/merge",
-            {"db_name": "demo_inventory_db", "table_name": "items", "source_branch": branch_id, "target_branch": "main", "actor": "ut_merger"},
-        )
-        self.assertEqual(code, 200, m1)
-        self.assertEqual(m1["results"][0][0]["merge_status"], "CONFLICT")
+    def test_07_validation_timestamps_manual_conflict_and_non_auto_pk(self) -> None:
+        # Invalid timestamp formats rejected with 400
+        for bad_ts in ("2026-12-06", "2026-W01-1", "2026-12-06T12:00:00Z", "2026-12-06 12:00:00+05:30"):
+            code, _, _ = self._req(
+                "GET",
+                f"/api/time-travel?db=rx_audit_db&table=prescriptions&branch=main&ts={urllib.parse.quote(bad_ts)}",
+            )
+            self.assertEqual(code, 400, bad_ts)
 
-        code, confs = self._req("GET", "/api/conflicts?db=demo_inventory_db")
-        self.assertEqual(code, 200)
-        open_c = [c for c in confs["conflicts"] if c["source_branch"] == branch_id and str(c["entity_pk"]) == str(pk_val) and c["status"] == "OPEN"]
-        self.assertEqual(len(open_c), 1)
-        cid = open_c[0]["conflict_id"]
+        # MANUAL conflict resolution without a valid JSON object must return 400
+        for bad_manual in (None, "", ["not", "an", "object"], "not-json"):
+            code, _, _ = self._req(
+                "POST",
+                "/api/conflicts/resolve",
+                {"conflict_id": 1, "resolution_choice": "MANUAL", "manual_snapshot": bad_manual, "actor": "ut"},
+            )
+            self.assertEqual(code, 400, repr(bad_manual))
 
-        manual_snap = dict(open_c[0]["source_snapshot"])
-        manual_snap["stock"] = 70
-        code, res = self._req(
-            "POST",
-            "/api/conflicts/resolve",
-            {"conflict_id": cid, "resolution_choice": "MANUAL", "manual_snapshot": manual_snap, "actor": "ut_resolver"},
-        )
-        self.assertEqual(code, 200, res)
+        # Ledger limit validation -> 400
+        code, _, _ = self._req("GET", "/api/ledger?db=rx_audit_db&limit=not_int")
+        self.assertEqual(code, 400)
 
-        code, m2 = self._req(
-            "POST",
-            "/api/merge",
-            {"db_name": "demo_inventory_db", "table_name": "items", "source_branch": branch_id, "target_branch": "main", "actor": "ut_merger"},
-        )
-        self.assertEqual(code, 200, m2)
-        self.assertEqual(m2["results"][0][0]["merge_status"], "MERGED")
+        # Attach validation errors -> 400 / 422
+        code, _, _ = self._req("POST", "/api/attach", {"db_name": "", "table_name": "items"})
+        self.assertEqual(code, 400)
+        code, _, _ = self._req("POST", "/api/attach", {"db_name": "rx_audit_db", "table_name": "nonexistent_tbl"})
+        self.assertEqual(code, 422)
 
-        code, vc = self._req("GET", "/api/verify-chain?db=demo_inventory_db")
-        self.assertEqual(code, 200)
-        self.assertEqual(vc["chain_status"], "VALID")
+    def test_08_session_variable_isolation_and_branch_404(self) -> None:
+        # 1. Verify pooled @temporal_actor does not bleed across HTTP requests
+        orig_pool = db_mod._POOL
+        orig_size = os.environ.get("DB_POOL_SIZE")
+        created_pks: list[int] = []
+        try:
+            db_mod._POOL = None
+            os.environ["DB_POOL_SIZE"] = "2"
+            leak_actor = "ut_leak_probe_actor"
+            for i in range(2):
+                code, ins, _ = self._req(
+                    "POST",
+                    "/api/rows",
+                    {
+                        "db_name": "demo_inventory_db",
+                        "table_name": "items",
+                        "branch_id": "main",
+                        "actor": leak_actor,
+                        "data": {
+                            "warehouse_id": 1,
+                            "sku": f"LEAK-{int(time.time() * 1000)}-{i}",
+                            "item_name": "Leak Probe",
+                            "stock": 5,
+                            "unit_price": "1.00",
+                        },
+                    },
+                )
+                self.assertEqual(code, 201, ins)
+                created_pks.append(ins["inserted_pk"])
+
+            code, ins3, _ = self._req(
+                "POST",
+                "/api/rows",
+                {
+                    "db_name": "demo_inventory_db",
+                    "table_name": "items",
+                    "branch_id": "main",
+                    "actor": "",
+                    "data": {
+                        "warehouse_id": 1,
+                        "sku": f"LEAK-CLEAN-{int(time.time() * 1000)}",
+                        "item_name": "Clean Actor Probe",
+                        "stock": 5,
+                        "unit_price": "1.00",
+                    },
+                },
+            )
+            self.assertEqual(code, 201, ins3)
+            clean_pk = ins3["inserted_pk"]
+            created_pks.append(clean_pk)
+
+            code, ledger, _ = self._req("GET", "/api/ledger?db=demo_inventory_db&table=items&limit=10")
+            self.assertEqual(code, 200)
+            matching = [e for e in ledger["entries"] if str(e["entity_pk"]) == str(clean_pk) and e["op_type"] == "INSERT"]
+            self.assertEqual(len(matching), 1)
+            self.assertNotEqual(matching[0]["acted_by"], leak_actor)
+        finally:
+            for pk in created_pks:
+                self._req(
+                    "DELETE",
+                    "/api/rows",
+                    {
+                        "db_name": "demo_inventory_db",
+                        "table_name": "items",
+                        "branch_id": "main",
+                        "actor": "ut_cleanup",
+                        "pk_value": pk,
+                    },
+                )
+            db_mod._POOL = orig_pool
+            if orig_size is None:
+                os.environ.pop("DB_POOL_SIZE", None)
+            else:
+                os.environ["DB_POOL_SIZE"] = orig_size
+
+        # 2. Verify updating/deleting nonexistent PK on an active branch returns 404
+        _, health, _ = self._req("GET", "/api/health")
+        if health["capabilities"].get("branch_record_change"):
+            branch_id = f"ut_404_{int(time.time() * 1000)}"
+            code, _, _ = self._req(
+                "POST",
+                "/api/branches",
+                {"db_name": "rx_audit_db", "branch_id": branch_id, "parent_branch_id": "main", "created_by": "ut"},
+            )
+            self.assertEqual(code, 201)
+            try:
+                code, _, _ = self._req(
+                    "PUT",
+                    "/api/rows",
+                    {
+                        "db_name": "rx_audit_db",
+                        "table_name": "prescriptions",
+                        "branch_id": branch_id,
+                        "actor": "ut",
+                        "pk_value": 99999999,
+                        "data": {"dosage": "999mg"},
+                    },
+                )
+                self.assertEqual(code, 404)
+
+                code, _, _ = self._req(
+                    "DELETE",
+                    "/api/rows",
+                    {
+                        "db_name": "rx_audit_db",
+                        "table_name": "prescriptions",
+                        "branch_id": branch_id,
+                        "actor": "ut",
+                        "pk_value": 99999999,
+                    },
+                )
+                self.assertEqual(code, 404)
+            finally:
+                self._req("POST", "/api/branches/close", {"db_name": "rx_audit_db", "branch_id": branch_id})
 
 
 if __name__ == "__main__":

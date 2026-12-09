@@ -15,10 +15,16 @@
     activeConflict: null,
   };
 
+  let requestEpoch = 0;
+  let activeViewController = null;
+
   const els = {
     healthPill: document.getElementById("health-pill"),
     livePolite: document.getElementById("live-polite"),
     liveAssertive: document.getElementById("live-assertive"),
+    liveAssertiveText: document.getElementById("live-assertive-text"),
+    btnDismissBanner: document.getElementById("btn-dismiss-banner"),
+    contextForm: document.getElementById("context-form"),
     selectDb: document.getElementById("select-db"),
     selectTable: document.getElementById("select-table"),
     selectBranch: document.getElementById("select-branch"),
@@ -28,6 +34,7 @@
     btnAddRow: document.getElementById("btn-add-row"),
     editorSourceLabel: document.getElementById("editor-source-label"),
     editorTable: document.getElementById("editor-table"),
+    editorTruncationNotice: document.getElementById("editor-truncation-notice"),
     ttForm: document.getElementById("timetravel-form"),
     ttTimestamp: document.getElementById("tt-timestamp"),
     btnTtNow: document.getElementById("btn-tt-now"),
@@ -36,9 +43,11 @@
     branchCapNote: document.getElementById("branch-cap-note"),
     branchesTable: document.getElementById("branches-table"),
     createBranchForm: document.getElementById("create-branch-form"),
+    createBranchSubmit: document.querySelector('#create-branch-form button[type="submit"]'),
     newBranchId: document.getElementById("new-branch-id"),
     newBranchErr: document.getElementById("new-branch-err"),
     newBranchParent: document.getElementById("new-branch-parent"),
+    diffMergeForm: document.getElementById("diff-merge-form"),
     diffSource: document.getElementById("diff-source"),
     diffTarget: document.getElementById("diff-target"),
     btnRunDiff: document.getElementById("btn-run-diff"),
@@ -55,6 +64,7 @@
     rowDialogError: document.getElementById("row-dialog-error"),
     rowDialogClose: document.getElementById("row-dialog-close"),
     rowDialogCancel: document.getElementById("row-dialog-cancel"),
+    rowDialogSubmit: document.getElementById("row-dialog-submit"),
     deleteDialog: document.getElementById("delete-dialog"),
     deleteDialogMsg: document.getElementById("delete-dialog-msg"),
     attachDialog: document.getElementById("attach-dialog"),
@@ -65,6 +75,7 @@
     attachDialogError: document.getElementById("attach-dialog-error"),
     attachDialogClose: document.getElementById("attach-dialog-close"),
     attachDialogCancel: document.getElementById("attach-dialog-cancel"),
+    attachDialogSubmit: document.getElementById("attach-dialog-submit"),
     timelineDialog: document.getElementById("timeline-dialog"),
     timelineSubtitle: document.getElementById("timeline-subtitle"),
     timelineTable: document.getElementById("timeline-table"),
@@ -80,11 +91,41 @@
     conflictDialogError: document.getElementById("conflict-dialog-error"),
     conflictDialogClose: document.getElementById("conflict-dialog-close"),
     conflictDialogCancel: document.getElementById("conflict-dialog-cancel"),
+    conflictDialogSubmit: document.getElementById("conflict-dialog-submit"),
   };
+
+  function isAbortError(err) {
+    return Boolean(err && err.name === "AbortError");
+  }
+
+  function startViewEpoch() {
+    requestEpoch += 1;
+    if (activeViewController) {
+      activeViewController.abort();
+    }
+    activeViewController = new AbortController();
+    return { epoch: requestEpoch, signal: activeViewController.signal };
+  }
+
+  async function withBusy(buttonEl, asyncFn) {
+    if (buttonEl && buttonEl.disabled) return undefined;
+    if (buttonEl) {
+      buttonEl.disabled = true;
+      buttonEl.setAttribute("aria-busy", "true");
+    }
+    try {
+      return await asyncFn();
+    } finally {
+      if (buttonEl) {
+        buttonEl.disabled = false;
+        buttonEl.removeAttribute("aria-busy");
+      }
+    }
+  }
 
   function announce(message, kind = "polite") {
     if (kind === "error" || kind === "ok") {
-      els.liveAssertive.textContent = message;
+      els.liveAssertiveText.textContent = message;
       els.liveAssertive.dataset.kind = kind === "ok" ? "ok" : "error";
       els.liveAssertive.hidden = false;
     } else {
@@ -94,13 +135,14 @@
 
   function clearBanner() {
     els.liveAssertive.hidden = true;
-    els.liveAssertive.textContent = "";
+    els.liveAssertiveText.textContent = "";
   }
 
   async function api(url, options = {}) {
+    const { headers: optHeaders, ...restOptions } = options;
     const res = await fetch(url, {
-      headers: { "Content-Type": "application/json" },
-      ...options,
+      ...restOptions,
+      headers: { "Content-Type": "application/json", ...(optHeaders || {}) },
     });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -218,9 +260,54 @@
     }
   }
 
-  async function loadHealth() {
+  function getActiveBranchMeta() {
+    return state.branches.find((b) => b.branch_id === state.branchId) || null;
+  }
+
+  function updateEditorWriteControls() {
+    const hasTable = Boolean(state.dbName && state.tableName && state.registered.length > 0);
+    const branchMeta = getActiveBranchMeta();
+    const isMain = state.branchId === "main";
+    const isBranchActive = isMain || (branchMeta ? branchMeta.status === "ACTIVE" : true);
+    const hasBranchWriteSp = isMain || Boolean(state.health?.capabilities?.branch_record_change);
+    const canWrite = hasTable && isBranchActive && hasBranchWriteSp;
+    els.btnAddRow.disabled = !canWrite;
+    return { canWrite, isBranchActive, hasBranchWriteSp, branchStatus: branchMeta?.status || "ACTIVE" };
+  }
+
+  function renderEmptyWorkspace() {
+    state.schema = null;
+    state.branches = [];
+    els.selectTable.innerHTML = "";
+    els.selectBranch.innerHTML = "";
+    els.newBranchParent.innerHTML = "";
+    els.diffSource.innerHTML = "";
+    els.diffTarget.innerHTML = "";
+    els.editorSourceLabel.textContent =
+      "No attached tables found. Click 'Attach Table' to register a MySQL base table in temporal_engine.";
+    els.editorTruncationNotice.hidden = true;
+    els.editorTruncationNotice.textContent = "";
+    els.editorTable.querySelector("thead").innerHTML = "";
+    els.editorTable.querySelector("tbody").innerHTML =
+      '<tr><td class="muted">Attach a table to inspect and edit rows.</td></tr>';
+    els.ttTable.querySelector("thead").innerHTML = "";
+    els.ttTable.querySelector("tbody").innerHTML =
+      '<tr><td class="muted">Attach a table to run time-travel queries.</td></tr>';
+    els.ttChips.innerHTML = "";
+    els.branchesTable.querySelector("tbody").innerHTML =
+      '<tr><td colspan="6" class="muted">No database selected.</td></tr>';
+    els.conflictsTable.querySelector("tbody").innerHTML =
+      '<tr><td colspan="6" class="muted">No merge conflicts recorded.</td></tr>';
+    els.ledgerTable.querySelector("tbody").innerHTML =
+      '<tr><td colspan="10" class="muted">No audit_ledger entries yet.</td></tr>';
+    delete els.verifyResultBox.dataset.status;
+    els.verifyResultBox.innerHTML = '<p class="muted">Attach a table to verify its database hash chain.</p>';
+    updateEditorWriteControls();
+  }
+
+  async function loadHealth(signal = undefined) {
     try {
-      const h = await api("/api/health");
+      const h = await api("/api/health", { signal });
       state.health = h;
       els.healthPill.dataset.state = "ok";
       els.healthPill.textContent = `MySQL ${h.mysql_version} • ${h.installed_procedures.length} SPs`;
@@ -231,14 +318,15 @@
         ? `Branching & merge SPs active (${caps.branch_create}, ${caps.branch_diff}, ${caps.branch_merge}).`
         : "Core temporal_engine SPs active (01–03). Create/Diff/Merge procedures activate automatically once 04_branch_sps.sql and 05_diff_merge_sps.sql are loaded.";
     } catch (err) {
+      if (isAbortError(err)) throw err;
       els.healthPill.dataset.state = "err";
       els.healthPill.textContent = "Database disconnected";
       announce(`Health check failed: ${err.message}`, "error");
     }
   }
 
-  async function loadDatabases() {
-    const data = await api("/api/databases");
+  async function loadDatabases(signal = undefined) {
+    const data = await api("/api/databases", { signal });
     state.registered = data.registered || [];
     state.unattached = data.unattached || [];
 
@@ -291,9 +379,10 @@
     }
   }
 
-  async function loadBranches() {
+  async function loadBranches(signal = undefined, epoch = requestEpoch) {
     if (!state.dbName) return;
-    const data = await api(`/api/branches?db=${encodeURIComponent(state.dbName)}`);
+    const data = await api(`/api/branches?db=${encodeURIComponent(state.dbName)}`, { signal });
+    if (epoch !== requestEpoch) return;
     state.branches = data.branches || [];
 
     const prevDiffSource = els.diffSource.value;
@@ -344,7 +433,7 @@
         closeBtn.className = "btn btn-secondary btn-sm";
         closeBtn.textContent = "Close";
         closeBtn.setAttribute("aria-label", `Close branch ${b.branch_id}`);
-        closeBtn.addEventListener("click", () => closeBranch(b.branch_id));
+        closeBtn.addEventListener("click", () => withBusy(closeBtn, () => closeBranch(b.branch_id)));
         tdAct.appendChild(closeBtn);
       } else {
         tdAct.textContent = "—";
@@ -352,6 +441,7 @@
       tr.appendChild(tdAct);
       tbody.appendChild(tr);
     }
+    updateEditorWriteControls();
   }
 
   async function closeBranch(branchId) {
@@ -369,20 +459,40 @@
     }
   }
 
-  async function loadEditorRows() {
+  async function loadEditorRows(signal = undefined, epoch = requestEpoch) {
     if (!state.dbName || !state.tableName) return;
     const [schemaRes, rowsRes] = await Promise.all([
-      api(`/api/schema?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}`),
-      api(`/api/rows?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}`),
+      api(`/api/schema?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}`, { signal }),
+      api(
+        `/api/rows?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}`,
+        { signal }
+      ),
     ]);
+    if (epoch !== requestEpoch) return;
 
     state.schema = schemaRes;
     const pkCol = schemaRes.pk_column;
     const cols = schemaRes.columns.map((c) => c.name);
     const isLive = rowsRes.source === "live_table";
-    els.editorSourceLabel.textContent = isLive
-      ? `Viewing live MySQL table ${state.dbName}.${state.tableName} (branch: main)`
-      : `Viewing isolated branch '${state.branchId}' on ${state.dbName}.${state.tableName} (changes stored in audit_ledger)`;
+    const { canWrite, isBranchActive, hasBranchWriteSp, branchStatus } = updateEditorWriteControls();
+
+    if (isLive) {
+      els.editorSourceLabel.textContent = `Viewing live MySQL table ${state.dbName}.${state.tableName} (branch: main)`;
+    } else if (!isBranchActive) {
+      els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (${branchStatus} — read-only) on ${state.dbName}.${state.tableName}`;
+    } else if (!hasBranchWriteSp) {
+      els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (read-only: sp_record_branch_change unavailable) on ${state.dbName}.${state.tableName}`;
+    } else {
+      els.editorSourceLabel.textContent = `Viewing isolated branch '${state.branchId}' on ${state.dbName}.${state.tableName} (changes stored in audit_ledger)`;
+    }
+
+    if (rowsRes.truncated) {
+      els.editorTruncationNotice.textContent = `Showing first ${rowsRes.limit || 250} rows (additional rows exist in ${state.dbName}.${state.tableName}).`;
+      els.editorTruncationNotice.hidden = false;
+    } else {
+      els.editorTruncationNotice.hidden = true;
+      els.editorTruncationNotice.textContent = "";
+    }
 
     const thead = els.editorTable.querySelector("thead");
     const tbody = els.editorTable.querySelector("tbody");
@@ -435,10 +545,12 @@
       timelineBtn.className = "btn btn-secondary btn-sm";
       timelineBtn.textContent = "History";
       timelineBtn.setAttribute("aria-label", `View valid-time history for ${pkCol} ${pkVal}`);
-      timelineBtn.addEventListener("click", () => openTimelineModal(pkVal));
+      timelineBtn.addEventListener("click", () => {
+        openTimelineModal(pkVal).catch((err) => announce(err.message, "error"));
+      });
       wrap.appendChild(timelineBtn);
 
-      if (isLive || state.health?.capabilities?.branch_record_change) {
+      if (canWrite) {
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "btn btn-secondary btn-sm";
@@ -462,13 +574,15 @@
     }
   }
 
-  async function runTimeTravel(tsValue) {
+  async function runTimeTravel(tsValue, signal = undefined, epoch = requestEpoch) {
     if (!state.dbName || !state.tableName) return;
     clearBanner();
     const tsParam = tsValue ? `&ts=${encodeURIComponent(tsValue)}` : "";
     const data = await api(
-      `/api/time-travel?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}${tsParam}`
+      `/api/time-travel?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}${tsParam}`,
+      { signal }
     );
+    if (epoch !== requestEpoch) return;
 
     const thead = els.ttTable.querySelector("thead");
     const tbody = els.ttTable.querySelector("tbody");
@@ -516,11 +630,13 @@
     announce(`Time-travel returned ${rows.length} rows.`);
   }
 
-  async function loadLedgerAndChips() {
+  async function loadLedgerAndChips(signal = undefined, epoch = requestEpoch) {
     if (!state.dbName) return;
     const data = await api(
-      `/api/ledger?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&limit=40`
+      `/api/ledger?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&limit=40`,
+      { signal }
     );
+    if (epoch !== requestEpoch) return;
     const entries = data.entries || [];
 
     // Populate quick timestamp chips for Time-Travel Picker
@@ -539,7 +655,9 @@
       btn.textContent = ts;
       btn.addEventListener("click", () => {
         els.ttTimestamp.value = ts;
-        runTimeTravel(ts).catch((err) => announce(err.message, "error"));
+        runTimeTravel(ts).catch((err) => {
+          if (!isAbortError(err)) announce(err.message, "error");
+        });
       });
       els.ttChips.appendChild(btn);
     }
@@ -564,18 +682,28 @@
 
       tr.appendChild(createCell("td", e.acted_by, "", "Actor"));
       tr.appendChild(createCell("td", e.valid_from, "mono", "Valid From"));
-      tr.appendChild(createCell("td", `${String(e.prev_row_hash).slice(0, 12)}…`, "mono", "Prev Hash"));
-      tr.appendChild(createCell("td", `${String(e.row_hash).slice(0, 12)}…`, "mono", "Row Hash"));
+
+      const prevHash = String(e.prev_row_hash || "");
+      const prevCell = createCell("td", prevHash ? `${prevHash.slice(0, 12)}…` : "—", "mono", "Prev Hash");
+      if (prevHash) prevCell.title = prevHash;
+      tr.appendChild(prevCell);
+
+      const rowHash = String(e.row_hash || "");
+      const rowCell = createCell("td", rowHash ? `${rowHash.slice(0, 12)}…` : "—", "mono", "Row Hash");
+      if (rowHash) rowCell.title = rowHash;
+      tr.appendChild(rowCell);
+
       tr.appendChild(createCell("td", formatJsonCell(e.row_data), "mono json-cell", "Row Data"));
       tbody.appendChild(tr);
     }
   }
 
-  async function verifyChain() {
+  async function verifyChain(signal = undefined, epoch = requestEpoch) {
     if (!state.dbName) return;
     delete els.verifyResultBox.dataset.status;
     els.verifyResultBox.textContent = `Verifying ${state.dbName} hash chain...`;
-    const res = await api(`/api/verify-chain?db=${encodeURIComponent(state.dbName)}`);
+    const res = await api(`/api/verify-chain?db=${encodeURIComponent(state.dbName)}`, { signal });
+    if (epoch !== requestEpoch) return;
     els.verifyResultBox.dataset.status = res.chain_status || "VALID";
     els.verifyResultBox.innerHTML = "";
 
@@ -590,9 +718,10 @@
     announce(`Audit chain for ${state.dbName}: ${res.chain_status}`);
   }
 
-  async function loadConflicts() {
+  async function loadConflicts(signal = undefined, epoch = requestEpoch) {
     if (!state.dbName) return;
-    const data = await api(`/api/conflicts?db=${encodeURIComponent(state.dbName)}`);
+    const data = await api(`/api/conflicts?db=${encodeURIComponent(state.dbName)}`, { signal });
+    if (epoch !== requestEpoch) return;
     const rows = data.conflicts || [];
     const tbody = els.conflictsTable.querySelector("tbody");
     tbody.innerHTML = "";
@@ -683,39 +812,84 @@
       const id = `modal-col-${col.name}`;
       const label = document.createElement("label");
       label.htmlFor = id;
-      label.textContent = `${col.name} (${col.column_type})${col.nullable ? "" : " *"}`;
+      label.textContent = `${col.name} (${col.column_type})${col.nullable || col.default_generated ? "" : " *"}`;
 
-      const input = document.createElement("input");
-      input.id = id;
-      input.name = col.name;
-      if (col.data_type === "date") {
-        input.type = "date";
-      } else if (["int", "bigint", "smallint", "tinyint", "mediumint"].includes(col.data_type)) {
-        input.type = "number";
-        input.step = "1";
-      } else if (["decimal", "numeric", "float", "double"].includes(col.data_type)) {
-        input.type = "number";
-        input.step = "any";
+      const dtype = String(col.data_type || "").toLowerCase();
+      let control;
+      if (dtype === "enum" && Array.isArray(col.enum_values) && col.enum_values.length > 0) {
+        control = document.createElement("select");
+        if (col.nullable) {
+          const emptyOpt = document.createElement("option");
+          emptyOpt.value = "";
+          emptyOpt.textContent = "-- NULL --";
+          control.appendChild(emptyOpt);
+        }
+        for (const ev of col.enum_values) {
+          const opt = document.createElement("option");
+          opt.value = ev;
+          opt.textContent = ev;
+          control.appendChild(opt);
+        }
+      } else if (["text", "mediumtext", "longtext", "json"].includes(dtype)) {
+        control = document.createElement("textarea");
+        control.rows = dtype === "json" ? 4 : 3;
+        if (dtype === "json") {
+          control.className = "mono";
+          control.spellcheck = false;
+          control.placeholder = '{"key": "value"}';
+        }
       } else {
-        input.type = "text";
-      }
-      if (!col.nullable && col.default === null) {
-        input.required = true;
-      }
-      if (mode === "edit" && record[col.name] !== undefined && record[col.name] !== null) {
-        input.value = String(record[col.name]);
-      } else if (mode === "insert" && col.default !== null) {
-        input.value = String(col.default);
+        control = document.createElement("input");
+        if (dtype === "date") {
+          control.type = "date";
+        } else if (["datetime", "timestamp"].includes(dtype)) {
+          control.type = "text";
+          control.placeholder = "YYYY-MM-DD HH:MM:SS";
+          control.autocorrect = "off";
+          control.autocapitalize = "none";
+          control.spellcheck = false;
+        } else if (["int", "bigint", "smallint", "tinyint", "mediumint"].includes(dtype)) {
+          control.type = "number";
+          control.step = "1";
+        } else if (["decimal", "numeric", "float", "double"].includes(dtype)) {
+          control.type = "number";
+          control.step = "any";
+        } else {
+          control.type = "text";
+        }
       }
 
-      input.addEventListener("input", () => {
-        input.removeAttribute("aria-invalid");
-        input.setCustomValidity("");
+      control.id = id;
+      control.name = col.name;
+      control.dataset.dataType = dtype;
+      control.dataset.defaultGenerated = col.default_generated ? "1" : "0";
+
+      if (!col.nullable && col.default === null && !col.default_generated) {
+        control.required = true;
+      }
+
+      if (mode === "edit" && record[col.name] !== undefined && record[col.name] !== null) {
+        const rawVal = record[col.name];
+        if (dtype === "json") {
+          control.value = typeof rawVal === "object" ? JSON.stringify(rawVal, null, 2) : formatJsonCell(rawVal);
+        } else if (dtype === "date" && typeof rawVal === "string" && rawVal.length > 10) {
+          control.value = rawVal.slice(0, 10);
+        } else {
+          control.value = String(rawVal);
+        }
+      } else if (mode === "insert" && col.default !== null && !col.default_generated) {
+        control.value = String(col.default);
+      }
+
+      const clearErrorEvent = control.tagName === "SELECT" ? "change" : "input";
+      control.addEventListener(clearErrorEvent, () => {
+        control.removeAttribute("aria-invalid");
+        control.setCustomValidity("");
       });
 
-      if (!firstInput) firstInput = input;
+      if (!firstInput) firstInput = control;
       wrap.appendChild(label);
-      wrap.appendChild(input);
+      wrap.appendChild(control);
       els.rowDialogFields.appendChild(wrap);
     }
 
@@ -756,49 +930,88 @@
   }
 
   async function refreshAll() {
+    const { epoch, signal } = startViewEpoch();
     clearBanner();
-    await loadHealth();
-    await loadDatabases();
-    await loadBranches();
+    await loadHealth(signal);
+    if (epoch !== requestEpoch) return;
+    await loadDatabases(signal);
+    if (epoch !== requestEpoch) return;
+
+    if (!state.registered.length || !state.dbName || !state.tableName) {
+      renderEmptyWorkspace();
+      return;
+    }
+
+    await loadBranches(signal, epoch);
+    if (epoch !== requestEpoch) return;
     await Promise.all([
-      loadEditorRows(),
-      loadLedgerAndChips(),
-      verifyChain(),
-      loadConflicts(),
-      runTimeTravel(els.ttTimestamp.value.trim()),
+      loadEditorRows(signal, epoch),
+      loadLedgerAndChips(signal, epoch),
+      verifyChain(signal, epoch),
+      loadConflicts(signal, epoch),
+      runTimeTravel(els.ttTimestamp.value.trim(), signal, epoch),
     ]);
   }
 
   // Event wiring
+  els.btnDismissBanner.addEventListener("click", clearBanner);
+
+  els.contextForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    refreshAll().catch((err) => {
+      if (!isAbortError(err)) announce(err.message, "error");
+    });
+  });
+
+  els.diffMergeForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+  });
+
   els.selectDb.addEventListener("change", async () => {
     state.dbName = els.selectDb.value;
     state.branchId = "main";
     els.ttTimestamp.value = "";
     els.diffOutput.replaceChildren();
     populateTableSelect();
-    await refreshAll();
+    try {
+      await refreshAll();
+    } catch (err) {
+      if (!isAbortError(err)) announce(err.message, "error");
+    }
   });
 
   els.selectTable.addEventListener("change", async () => {
     state.tableName = els.selectTable.value;
     els.ttTimestamp.value = "";
-    await Promise.all([
-      loadEditorRows(),
-      loadLedgerAndChips(),
-      runTimeTravel(""),
-    ]);
+    const { epoch, signal } = startViewEpoch();
+    try {
+      await Promise.all([
+        loadEditorRows(signal, epoch),
+        loadLedgerAndChips(signal, epoch),
+        runTimeTravel("", signal, epoch),
+      ]);
+    } catch (err) {
+      if (!isAbortError(err)) announce(err.message, "error");
+    }
   });
 
   els.selectBranch.addEventListener("change", async () => {
     state.branchId = els.selectBranch.value;
-    await Promise.all([
-      loadEditorRows(),
-      runTimeTravel(els.ttTimestamp.value.trim()),
-    ]);
+    const { epoch, signal } = startViewEpoch();
+    try {
+      await Promise.all([
+        loadEditorRows(signal, epoch),
+        runTimeTravel(els.ttTimestamp.value.trim(), signal, epoch),
+      ]);
+    } catch (err) {
+      if (!isAbortError(err)) announce(err.message, "error");
+    }
   });
 
   els.btnRefreshAll.addEventListener("click", () => {
-    refreshAll().catch((err) => announce(err.message, "error"));
+    withBusy(els.btnRefreshAll, () => refreshAll()).catch((err) => {
+      if (!isAbortError(err)) announce(err.message, "error");
+    });
   });
 
   els.btnAddRow.addEventListener("click", () => openRowModal("insert"));
@@ -811,8 +1024,8 @@
   els.rowDialogForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     els.rowDialogError.hidden = true;
-    const inputs = Array.from(els.rowDialogFields.querySelectorAll("input"));
-    const firstBad = inputs.find((inp) => !inp.checkValidity());
+    const controls = Array.from(els.rowDialogFields.querySelectorAll("input, select, textarea"));
+    const firstBad = controls.find((inp) => !inp.checkValidity());
     if (firstBad) {
       firstBad.setAttribute("aria-invalid", "true");
       els.rowDialogError.textContent = `Please fill required field: ${firstBad.name}`;
@@ -822,47 +1035,74 @@
     }
 
     const rowData = {};
-    for (const inp of inputs) {
-      if (inp.type === "number" && inp.value !== "") {
-        const num = Number(inp.value);
-        rowData[inp.name] = Number.isFinite(num) ? num : inp.value;
+    for (const inp of controls) {
+      const isInsert = state.editingPk === null;
+      if (isInsert && inp.dataset.defaultGenerated === "1" && inp.value.trim() === "") {
+        continue;
+      }
+      if (inp.dataset.dataType === "json") {
+        const trimmed = inp.value.trim();
+        if (trimmed === "") {
+          rowData[inp.name] = "";
+        } else {
+          try {
+            rowData[inp.name] = JSON.parse(trimmed);
+          } catch (parseErr) {
+            inp.setAttribute("aria-invalid", "true");
+            els.rowDialogError.textContent = `Invalid JSON for ${inp.name}: ${parseErr.message}`;
+            els.rowDialogError.hidden = false;
+            inp.focus();
+            return;
+          }
+        }
+      } else if (inp.type === "number" && inp.value !== "") {
+        if (["decimal", "numeric"].includes(inp.dataset.dataType)) {
+          rowData[inp.name] = inp.value;
+        } else {
+          const num = Number(inp.value);
+          rowData[inp.name] = Number.isFinite(num) ? num : inp.value;
+        }
       } else {
         rowData[inp.name] = inp.value;
       }
     }
 
-    try {
-      if (state.editingPk !== null) {
-        await api("/api/rows", {
-          method: "PUT",
-          body: JSON.stringify({
-            db_name: state.dbName,
-            table_name: state.tableName,
-            branch_id: state.branchId,
-            actor: els.inputActor.value.trim(),
-            pk_value: state.editingPk,
-            data: rowData,
-          }),
-        });
-      } else {
-        await api("/api/rows", {
-          method: "POST",
-          body: JSON.stringify({
-            db_name: state.dbName,
-            table_name: state.tableName,
-            branch_id: state.branchId,
-            actor: els.inputActor.value.trim(),
-            data: rowData,
-          }),
-        });
+    await withBusy(els.rowDialogSubmit, async () => {
+      try {
+        if (state.editingPk !== null) {
+          await api("/api/rows", {
+            method: "PUT",
+            body: JSON.stringify({
+              db_name: state.dbName,
+              table_name: state.tableName,
+              branch_id: state.branchId,
+              actor: els.inputActor.value.trim(),
+              pk_value: state.editingPk,
+              data: rowData,
+            }),
+          });
+        } else {
+          await api("/api/rows", {
+            method: "POST",
+            body: JSON.stringify({
+              db_name: state.dbName,
+              table_name: state.tableName,
+              branch_id: state.branchId,
+              actor: els.inputActor.value.trim(),
+              data: rowData,
+            }),
+          });
+        }
+        els.rowDialog.close("saved");
+        await refreshAll();
+        announce("Row saved and hashed into audit_ledger.", "ok");
+      } catch (err) {
+        if (!isAbortError(err)) {
+          els.rowDialogError.textContent = err.message;
+          els.rowDialogError.hidden = false;
+        }
       }
-      els.rowDialog.close("saved");
-      await refreshAll();
-      announce("Row saved and hashed into audit_ledger.", "ok");
-    } catch (err) {
-      els.rowDialogError.textContent = err.message;
-      els.rowDialogError.hidden = false;
-    }
+    });
   });
 
   els.deleteDialog.addEventListener("close", async () => {
@@ -888,22 +1128,28 @@
       await refreshAll();
       announce(`Deleted row ${pkVal}; snapshot retained in audit_ledger.`, "ok");
     } catch (err) {
-      announce(err.message, "error");
+      if (!isAbortError(err)) announce(err.message, "error");
     }
   });
 
   els.ttForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    runTimeTravel(els.ttTimestamp.value.trim()).catch((err) => announce(err.message, "error"));
+    runTimeTravel(els.ttTimestamp.value.trim()).catch((err) => {
+      if (!isAbortError(err)) announce(err.message, "error");
+    });
   });
 
   els.btnTtNow.addEventListener("click", () => {
     els.ttTimestamp.value = "";
-    runTimeTravel("").catch((err) => announce(err.message, "error"));
+    runTimeTravel("").catch((err) => {
+      if (!isAbortError(err)) announce(err.message, "error");
+    });
   });
 
   els.btnVerifyChain.addEventListener("click", () => {
-    verifyChain().catch((err) => announce(err.message, "error"));
+    withBusy(els.btnVerifyChain, () => verifyChain()).catch((err) => {
+      if (!isAbortError(err)) announce(err.message, "error");
+    });
   });
 
   // Attach Table Modal
@@ -934,20 +1180,24 @@
       els.attachDialogError.hidden = false;
       return;
     }
-    try {
-      await api("/api/attach", {
-        method: "POST",
-        body: JSON.stringify({ db_name: dbName, table_name: tableName }),
-      });
-      state.dbName = dbName;
-      state.tableName = tableName;
-      els.attachDialog.close();
-      await refreshAll();
-      announce(`Attached audit triggers to ${dbName}.${tableName}.`, "ok");
-    } catch (err) {
-      els.attachDialogError.textContent = err.message;
-      els.attachDialogError.hidden = false;
-    }
+    await withBusy(els.attachDialogSubmit, async () => {
+      try {
+        await api("/api/attach", {
+          method: "POST",
+          body: JSON.stringify({ db_name: dbName, table_name: tableName }),
+        });
+        state.dbName = dbName;
+        state.tableName = tableName;
+        els.attachDialog.close();
+        await refreshAll();
+        announce(`Attached audit triggers to ${dbName}.${tableName}.`, "ok");
+      } catch (err) {
+        if (!isAbortError(err)) {
+          els.attachDialogError.textContent = err.message;
+          els.attachDialogError.hidden = false;
+        }
+      }
+    });
   });
 
   els.timelineDialogClose.addEventListener("click", () => els.timelineDialog.close());
@@ -997,13 +1247,19 @@
         return;
       }
     }
-    try {
-      const cid = state.activeConflict.conflict_id;
-      els.conflictDialog.close("resolved");
-      await resolveConflict(cid, choice, manualObj);
-    } catch (err) {
-      announce(err.message, "error");
-    }
+    const cid = state.activeConflict.conflict_id;
+    await withBusy(els.conflictDialogSubmit, async () => {
+      try {
+        await resolveConflict(cid, choice, manualObj);
+        els.conflictDialog.close("resolved");
+      } catch (err) {
+        if (!isAbortError(err)) {
+          els.conflictDialogError.textContent = err.message;
+          els.conflictDialogError.hidden = false;
+          announce(err.message, "error");
+        }
+      }
+    });
   });
 
   // Branch Create / Diff / Merge wiring (calls Farhan's SPs)
@@ -1025,111 +1281,122 @@
       els.newBranchId.focus();
       return;
     }
-    try {
-      await api("/api/branches", {
-        method: "POST",
-        body: JSON.stringify({
-          db_name: state.dbName,
-          branch_id: els.newBranchId.value.trim(),
-          parent_branch_id: els.newBranchParent.value || "main",
-          created_by: els.inputActor.value.trim() || "web_user",
-        }),
-      });
-      els.createBranchForm.reset();
-      els.newBranchErr.hidden = true;
-      els.newBranchId.removeAttribute("aria-invalid");
-      await refreshAll();
-      announce("Branch created via stored procedure.", "ok");
-    } catch (err) {
-      announce(err.message, "error");
-    }
+    await withBusy(els.createBranchSubmit, async () => {
+      try {
+        await api("/api/branches", {
+          method: "POST",
+          body: JSON.stringify({
+            db_name: state.dbName,
+            branch_id: els.newBranchId.value.trim(),
+            parent_branch_id: els.newBranchParent.value || "main",
+            created_by: els.inputActor.value.trim() || "web_user",
+          }),
+        });
+        els.createBranchForm.reset();
+        els.newBranchErr.hidden = true;
+        els.newBranchId.removeAttribute("aria-invalid");
+        await refreshAll();
+        announce("Branch created via stored procedure.", "ok");
+      } catch (err) {
+        if (!isAbortError(err)) announce(err.message, "error");
+      }
+    });
   });
 
-  els.btnRunDiff.addEventListener("click", async () => {
-    try {
-      const res = await api(
-        `/api/diff?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&source=${encodeURIComponent(els.diffSource.value)}&target=${encodeURIComponent(els.diffTarget.value)}`
-      );
-      const diffRows = res.rows || [];
-      if (!diffRows.length) {
-        const p = document.createElement("p");
-        p.className = "muted";
-        p.textContent = "No differences detected between source and target branches.";
-        els.diffOutput.replaceChildren(p);
-        return;
-      }
+  els.btnRunDiff.addEventListener("click", () => {
+    withBusy(els.btnRunDiff, async () => {
+      try {
+        const res = await api(
+          `/api/diff?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&source=${encodeURIComponent(els.diffSource.value)}&target=${encodeURIComponent(els.diffTarget.value)}`
+        );
+        const diffRows = res.rows || [];
+        if (!diffRows.length) {
+          const p = document.createElement("p");
+          p.className = "muted";
+          p.textContent = "No differences detected between source and target branches.";
+          els.diffOutput.replaceChildren(p);
+          return;
+        }
 
-      const wrap = document.createElement("div");
-      wrap.className = "table-wrapper compact";
-      wrap.tabIndex = 0;
-      wrap.setAttribute("role", "region");
-      wrap.setAttribute("aria-label", "3-way branch diff results");
+        const wrap = document.createElement("div");
+        wrap.className = "table-wrapper compact";
+        wrap.tabIndex = 0;
+        wrap.setAttribute("role", "region");
+        wrap.setAttribute("aria-label", "3-way branch diff results");
 
-      const tbl = document.createElement("table");
-      const thead = document.createElement("thead");
-      const hr = document.createElement("tr");
-      for (const h of ["PK", "Status", "Base Snapshot", "Source Snapshot", "Target Snapshot"]) {
-        const th = document.createElement("th");
-        th.scope = "col";
-        th.textContent = h;
-        hr.appendChild(th);
-      }
-      thead.appendChild(hr);
-      tbl.appendChild(thead);
+        const tbl = document.createElement("table");
+        const thead = document.createElement("thead");
+        const hr = document.createElement("tr");
+        for (const h of ["PK", "Status", "Base Snapshot", "Source Snapshot", "Target Snapshot"]) {
+          const th = document.createElement("th");
+          th.scope = "col";
+          th.textContent = h;
+          hr.appendChild(th);
+        }
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
 
-      const tbody = document.createElement("tbody");
-      for (const r of diffRows) {
-        const tr = document.createElement("tr");
-        tr.appendChild(createCell("th", escapeText(r.entity_pk), "mono", "PK"));
-        tr.appendChild(createBadgeCell(escapeText(r.diff_status), "Status"));
-        tr.appendChild(createCell("td", formatJsonCell(r.base_snapshot), "mono json-cell", "Base Snapshot"));
-        tr.appendChild(createCell("td", formatJsonCell(r.source_snapshot), "mono json-cell", "Source Snapshot"));
-        tr.appendChild(createCell("td", formatJsonCell(r.target_snapshot), "mono json-cell", "Target Snapshot"));
-        tbody.appendChild(tr);
+        const tbody = document.createElement("tbody");
+        for (const r of diffRows) {
+          const tr = document.createElement("tr");
+          tr.appendChild(createCell("th", escapeText(r.entity_pk), "mono", "PK"));
+          tr.appendChild(createBadgeCell(escapeText(r.diff_status), "Status"));
+          tr.appendChild(createCell("td", formatJsonCell(r.base_snapshot), "mono json-cell", "Base Snapshot"));
+          tr.appendChild(createCell("td", formatJsonCell(r.source_snapshot), "mono json-cell", "Source Snapshot"));
+          tr.appendChild(createCell("td", formatJsonCell(r.target_snapshot), "mono json-cell", "Target Snapshot"));
+          tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        wrap.appendChild(tbl);
+        els.diffOutput.replaceChildren(wrap);
+      } catch (err) {
+        if (!isAbortError(err)) {
+          els.diffOutput.textContent = err.message;
+          announce(err.message, "error");
+        }
       }
-      tbl.appendChild(tbody);
-      wrap.appendChild(tbl);
-      els.diffOutput.replaceChildren(wrap);
-    } catch (err) {
-      els.diffOutput.textContent = err.message;
-    }
+    });
   });
 
-  els.btnRunMerge.addEventListener("click", async () => {
+  els.btnRunMerge.addEventListener("click", () => {
     const srcBranch = els.diffSource.value;
     const tgtBranch = els.diffTarget.value;
-    try {
-      const res = await api("/api/merge", {
-        method: "POST",
-        body: JSON.stringify({
-          db_name: state.dbName,
-          table_name: state.tableName,
-          source_branch: srcBranch,
-          target_branch: tgtBranch,
-          actor: els.inputActor.value.trim() || "web_user",
-        }),
-      });
-      const summary = res.results?.[0]?.[0] || {};
-      const statusText = summary.merge_status || "DONE";
-      const box = document.createElement("div");
-      const strong = document.createElement("strong");
-      strong.textContent = `Merge Status: ${statusText}`;
-      const info = document.createElement("p");
-      info.className = "muted";
-      info.textContent = `rows_merged=${summary.rows_merged ?? 0}, conflict_count=${summary.conflict_count ?? 0}, base_timestamp=${summary.base_timestamp ?? "—"}`;
-      box.appendChild(strong);
-      box.appendChild(info);
-      els.diffOutput.replaceChildren(box);
-      await refreshAll();
-      if (statusText === "CONFLICT") {
-        announce(`Merge stopped with ${summary.conflict_count} conflict(s). Inspect and resolve below.`, "error");
-      } else {
-        announce(`Merged ${srcBranch} into ${tgtBranch}.`, "ok");
+    withBusy(els.btnRunMerge, async () => {
+      try {
+        const res = await api("/api/merge", {
+          method: "POST",
+          body: JSON.stringify({
+            db_name: state.dbName,
+            table_name: state.tableName,
+            source_branch: srcBranch,
+            target_branch: tgtBranch,
+            actor: els.inputActor.value.trim() || "web_user",
+          }),
+        });
+        const summary = res.results?.[0]?.[0] || {};
+        const statusText = summary.merge_status || "DONE";
+        const box = document.createElement("div");
+        const strong = document.createElement("strong");
+        strong.textContent = `Merge Status: ${statusText}`;
+        const info = document.createElement("p");
+        info.className = "muted";
+        info.textContent = `rows_merged=${summary.rows_merged ?? 0}, conflict_count=${summary.conflict_count ?? 0}, base_timestamp=${summary.base_timestamp ?? "—"}`;
+        box.appendChild(strong);
+        box.appendChild(info);
+        els.diffOutput.replaceChildren(box);
+        await refreshAll();
+        if (statusText === "CONFLICT") {
+          announce(`Merge stopped with ${summary.conflict_count} conflict(s). Inspect and resolve below.`, "error");
+        } else {
+          announce(`Merged ${srcBranch} into ${tgtBranch}.`, "ok");
+        }
+      } catch (err) {
+        if (!isAbortError(err)) {
+          els.diffOutput.textContent = err.message;
+          announce(err.message, "error");
+        }
       }
-    } catch (err) {
-      els.diffOutput.textContent = err.message;
-      announce(err.message, "error");
-    }
+    });
   });
 
   // Boot

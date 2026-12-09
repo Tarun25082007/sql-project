@@ -49,20 +49,27 @@ To avoid merge conflicts, contributors and AI agents must stay strictly within a
 ```bash
 cp .env.example .env
 # Edit .env with your MySQL credentials (DB_HOST, DB_PORT, DB_USER, DB_PASSWORD)
+# Optional runtime settings:
+#   API_HOST=127.0.0.1   API_PORT=8000
+#   DB_POOL_SIZE=16      (clamped 2..32)
+#   API_DEBUG=0          (set to 1 to expose raw 500 exception strings in API JSON)
 pip install -r backend/requirements.txt
 ```
 
 ### 2. Initialize Databases, Seed Data & Run SQL QA
+Ensure all SQL scripts (`01_engine_schema.sql` through `06_seed.sql`, plus `test_suite.sql` for `--with-qa`) are present in the repository root before running setup.
 ```bash
 python backend/setup_db.py --fresh --with-qa
 ```
-This drops and rebuilds `temporal_engine`, `rx_audit_db`, `demo_inventory_db`, and `qa_temporal_db`, executes `01_engine_schema.sql` through `06_seed.sql` in order, and runs `test_suite.sql` (19 SQL QA assertions).
+This verifies MySQL 8.0+ and required scripts (`01`–`03`, plus `test_suite.sql` when `--with-qa` is passed) before dropping databases, rebuilds `temporal_engine`, `rx_audit_db`, `demo_inventory_db`, and `qa_temporal_db`, executes `01_engine_schema.sql` through `06_seed.sql` in order, and runs `test_suite.sql` (exiting non-zero if any QA assertion fails).
 
 ### 3. Start the API & Web Console
 ```bash
 python backend/app.py
 ```
 Open `http://127.0.0.1:8000` in your browser (override bind address with `API_HOST` / `API_PORT` in `.env`).
+
+> **Localhost Security:** Mutating endpoints (`POST`/`PUT`/`DELETE`) enforce `Content-Type: application/json` (`415` otherwise) and reject cross-origin `Origin` headers (`403`), while static and API responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a strict self-only `Content-Security-Policy` on HTML.
 
 ### 4. Attach Triggers to Any New Table (Zero Schema Changes)
 ```bash
@@ -76,7 +83,7 @@ python attach_table.py <db_name> <table_name>
 4. **Audit Verifier:** Inspect the append-only `audit_ledger` and run row-by-row SHA-256 chain verification (`sp_verify_audit_chain`).
 
 ## 9. Verification & Tests
-* **API Integration Suite (5 tests):**
+* **API Integration & Security Suite (8 tests):**
   ```bash
   python backend/test_api.py
   ```
@@ -85,3 +92,7 @@ python attach_table.py <db_name> <table_name>
   python verify_engine.py
   ```
   > Note: `verify_engine.py` rebuilds `temporal_engine`, `rx_audit_db`, and `demo_inventory_db` from scripts `01`–`03`. Re-run `python backend/setup_db.py --fresh --with-qa` afterward to restore scripts `04`–`06` and seeded data.
+
+* **Follow-up Checklist (Tarun-owned CLI/verification scripts — not modified here per §5):**
+  * `attach_table.py`: reject empty CLI arguments (`db_name`/`table_name`) and reuse `backend/db.py:load_dotenv`.
+  * `verify_engine.py`: verify `01`–`03` SQL files exist before `DROP DATABASE IF EXISTS temporal_engine`, and reuse `backend/db.py` (`load_dotenv`, `execute_sql_script`).

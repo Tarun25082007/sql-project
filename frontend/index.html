@@ -30,12 +30,15 @@
 
     <!-- Centralized Accessible Live Regions -->
     <div id="live-polite" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
-    <div id="live-assertive" class="status-banner" role="alert" hidden></div>
+    <div id="live-assertive" class="status-banner" role="alert" hidden>
+      <span id="live-assertive-text"></span>
+      <button type="button" id="btn-dismiss-banner" class="btn-icon btn-banner-dismiss" aria-label="Dismiss notification">&times;</button>
+    </div>
 
     <!-- Context Selector Bar -->
     <section class="card selector-bar" aria-labelledby="context-heading">
       <h2 id="context-heading" class="visually-hidden">Target Database, Table, Branch, and Actor Selector</h2>
-      <form id="context-form" class="selector-grid">
+      <form id="context-form" class="selector-grid" novalidate>
         <div class="field">
           <label for="select-db">Database</label>
           <select id="select-db" name="db_name" required></select>
@@ -113,6 +116,7 @@
               <tbody></tbody>
             </table>
           </div>
+          <p id="editor-truncation-notice" class="truncation-notice" hidden></p>
         </div>
       </div>
 
@@ -220,7 +224,7 @@
 
             <section class="subcard" aria-labelledby="diff-merge-heading">
               <h4 id="diff-merge-heading">Compare &amp; Merge (Source &rarr; Target)</h4>
-              <form id="diff-merge-form" class="stacked-form">
+              <form id="diff-merge-form" class="stacked-form" novalidate>
                 <div class="field">
                   <label for="diff-source">Source Branch (changes from)</label>
                   <select id="diff-source" name="source_branch"></select>
@@ -306,7 +310,7 @@
   <!-- Native Modal Dialog: Insert / Update Row -->
   <dialog id="row-dialog" aria-labelledby="row-dialog-title" closedby="any">
     <div class="dialog-header">
-      <h1 id="row-dialog-title">Insert Row</h1>
+      <h2 id="row-dialog-title">Insert Row</h2>
       <button type="button" id="row-dialog-close" class="btn-icon" aria-label="Close dialog">&times;</button>
     </div>
     <form id="row-dialog-form" class="dialog-body" novalidate>
@@ -322,7 +326,7 @@
   <!-- Native Modal Dialog: Delete Confirmation -->
   <dialog id="delete-dialog" aria-labelledby="delete-dialog-title" closedby="closerequest">
     <div class="dialog-header">
-      <h1 id="delete-dialog-title">Confirm Row Deletion</h1>
+      <h2 id="delete-dialog-title">Confirm Row Deletion</h2>
     </div>
     <form method="dialog" class="dialog-body">
       <p id="delete-dialog-msg">Delete this row? The live row will be removed while its full snapshot remains preserved in <code>audit_ledger</code>.</p>
@@ -336,10 +340,10 @@
   <!-- Native Modal Dialog: Attach Unregistered Table -->
   <dialog id="attach-dialog" aria-labelledby="attach-dialog-title" closedby="any">
     <div class="dialog-header">
-      <h1 id="attach-dialog-title">Attach Table to Temporal Engine</h1>
+      <h2 id="attach-dialog-title">Attach Table to Temporal Engine</h2>
       <button type="button" id="attach-dialog-close" class="btn-icon" aria-label="Close attach dialog">&times;</button>
     </div>
-    <form id="attach-dialog-form" class="dialog-body">
+    <form id="attach-dialog-form" class="dialog-body" novalidate>
       <p class="muted">Calls <code>temporal_engine.sp_generate_attach_sql</code> and installs <code>AFTER INSERT / UPDATE / DELETE</code> audit triggers with zero target schema changes.</p>
       <div class="field">
         <label for="attach-candidate">Unattached Table</label>
@@ -356,7 +360,7 @@
       <p id="attach-dialog-error" class="field-error" role="alert" hidden></p>
       <div class="dialog-footer">
         <button type="button" id="attach-dialog-cancel" class="btn btn-secondary">Cancel</button>
-        <button type="submit" class="btn btn-primary">Attach Triggers</button>
+        <button type="submit" id="attach-dialog-submit" class="btn btn-primary">Attach Triggers</button>
       </div>
     </form>
   </dialog>
@@ -364,7 +368,7 @@
   <!-- Native Modal Dialog: Record Valid-Time Timeline -->
   <dialog id="timeline-dialog" class="dialog-wide" aria-labelledby="timeline-dialog-title" closedby="any">
     <div class="dialog-header">
-      <h1 id="timeline-dialog-title">Record Valid-Time History</h1>
+      <h2 id="timeline-dialog-title">Record Valid-Time History</h2>
       <button type="button" id="timeline-dialog-close" class="btn-icon" aria-label="Close timeline dialog">&times;</button>
     </div>
     <div class="dialog-body">
@@ -396,22 +400,22 @@
   <!-- Native Modal Dialog: Inspect & Resolve 3-Way Merge Conflict -->
   <dialog id="conflict-dialog" class="dialog-wide" aria-labelledby="conflict-dialog-title" closedby="any">
     <div class="dialog-header">
-      <h1 id="conflict-dialog-title">Resolve Merge Conflict</h1>
+      <h2 id="conflict-dialog-title">Resolve Merge Conflict</h2>
       <button type="button" id="conflict-dialog-close" class="btn-icon" aria-label="Close conflict dialog">&times;</button>
     </div>
     <form id="conflict-dialog-form" class="dialog-body" novalidate>
       <p class="muted" id="conflict-dialog-subtitle"></p>
       <div class="snapshot-grid">
         <div class="snapshot-card">
-          <h2>Base (LCA)</h2>
+          <h3>Base (LCA)</h3>
           <pre id="conflict-snap-base" class="mono"></pre>
         </div>
         <div class="snapshot-card">
-          <h2>Source Branch</h2>
+          <h3>Source Branch</h3>
           <pre id="conflict-snap-source" class="mono"></pre>
         </div>
         <div class="snapshot-card">
-          <h2>Target Branch</h2>
+          <h3>Target Branch</h3>
           <pre id="conflict-snap-target" class="mono"></pre>
         </div>
       </div>
@@ -433,7 +437,7 @@
       <p id="conflict-dialog-error" class="field-error" role="alert" hidden></p>
       <div class="dialog-footer">
         <button type="button" id="conflict-dialog-cancel" class="btn btn-secondary">Cancel</button>
-        <button type="submit" class="btn btn-primary">Apply Resolution</button>
+        <button type="submit" id="conflict-dialog-submit" class="btn btn-primary">Apply Resolution</button>
       </div>
     </form>
   </dialog>

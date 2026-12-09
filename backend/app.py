@@ -6,13 +6,16 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import re
 import sys
-from datetime import datetime
+import traceback
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from mysql.connector import errors as mysql_errors
 
@@ -25,23 +28,80 @@ import db as db_mod  # noqa: E402
 
 
 FRONTEND_DIR = BACKEND_DIR.parent / "frontend"
-SYSTEM_SCHEMAS = {"temporal_engine", "mysql", "information_schema", "performance_schema", "sys"}
+SYSTEM_SCHEMAS = ("temporal_engine", "mysql", "information_schema", "performance_schema", "sys")
+MAX_REQUEST_BODY_BYTES = 1_048_576
+ROW_PREVIEW_LIMIT = 250
+TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$")
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class PayloadTooLargeError(Exception):
+    """Raised when an HTTP request body exceeds MAX_REQUEST_BODY_BYTES."""
+
+
+class UnsupportedMediaTypeError(Exception):
+    """Raised when a mutating HTTP request lacks application/json Content-Type."""
+
+
+def _is_debug() -> bool:
+    return os.environ.get("API_DEBUG", "").strip().lower() in ("1", "true", "yes")
 
 
 def _clean_ts(raw_ts: str | None) -> str | None:
     if not raw_ts:
         return None
     val = raw_ts.strip().replace("T", " ")
-    if val.endswith("Z"):
-        val = val[:-1]
     return val or None
 
 
-def _pick_proc(procs: dict[str, list[str]], candidates: tuple[str, ...]) -> tuple[str | None, list[str]]:
+def _dumps_json_exact(value: Any) -> str:
+    """Serialize JSON payloads preserving Decimal values as exact JSON numbers."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("Non-finite Decimal value is not valid JSON")
+        return str(value)
+    if isinstance(value, dict):
+        items = ", ".join(f"{json.dumps(str(k))}: {_dumps_json_exact(v)}" for k, v in value.items())
+        return "{" + items + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_dumps_json_exact(v) for v in value) + "]"
+    if isinstance(value, (datetime, date)):
+        return json.dumps(db_mod.serialize_value(value))
+    return json.dumps(value, default=str)
+
+
+def _pick_proc(
+    procs: dict[str, list[dict[str, str]]],
+    candidates: tuple[str, ...],
+) -> tuple[str | None, list[dict[str, str]]]:
     for name in candidates:
         if name in procs:
             return name, procs[name]
     return None, []
+
+
+def _bind_proc_args(
+    proc_name: str,
+    param_specs: list[dict[str, str]],
+    args_map: dict[str, Any],
+    fallback: tuple[Any, ...],
+) -> tuple[Any, ...]:
+    """Bind stored-procedure arguments strictly by parameter spec (IN/INOUT/OUT)."""
+    if not param_specs:
+        return fallback
+    bound: list[Any] = []
+    for spec in param_specs:
+        mode = spec.get("mode", "IN").upper()
+        pname = spec["name"]
+        if mode == "OUT":
+            bound.append(None)
+        else:
+            if pname not in args_map:
+                raise RuntimeError(
+                    f"Stored procedure '{proc_name}' requires unmapped {mode} parameter '{pname}'"
+                )
+            bound.append(args_map[pname])
+    return tuple(bound)
 
 
 class TemporalHandler(BaseHTTPRequestHandler):
@@ -52,49 +112,154 @@ class TemporalHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write(f"[API] {self.address_string()} - {format % args}\n")
 
+    def _send_security_headers(self, is_html: bool = False) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if is_html:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+                "base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+            )
+
     def _send_json(self, status: int, payload: Any) -> None:
         body = json.dumps(payload, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers(is_html=False)
         self.end_headers()
         self.wfile.write(body)
 
+    def _handle_exception(self, exc: Exception) -> None:
+        if isinstance(exc, UnsupportedMediaTypeError):
+            self._send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": str(exc)})
+        elif isinstance(exc, PayloadTooLargeError):
+            self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": str(exc)})
+        elif isinstance(exc, PermissionError):
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+        elif isinstance(exc, LookupError):
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        elif isinstance(exc, ValueError):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        elif isinstance(exc, mysql_errors.PoolError):
+            traceback.print_exc(file=sys.stderr)
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"error": "Database connection pool exhausted. Please retry shortly."},
+            )
+        elif isinstance(exc, mysql_errors.DatabaseError):
+            status = HTTPStatus.UNPROCESSABLE_ENTITY if exc.sqlstate == "45000" else HTTPStatus.BAD_REQUEST
+            self._send_json(status, {"error": exc.msg or str(exc), "sqlstate": exc.sqlstate})
+        else:
+            traceback.print_exc(file=sys.stderr)
+            msg = str(exc) if _is_debug() else "Internal server error"
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": msg})
+
+    def _validate_mutation_request(self) -> None:
+        """Enforce same-origin Origin header and application/json Content-Type on mutations."""
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            parsed_origin = urlparse(origin)
+            origin_scheme = parsed_origin.scheme.lower()
+            origin_netloc = parsed_origin.netloc.lower()
+            origin_host = (parsed_origin.hostname or "").lower()
+            origin_port = parsed_origin.port
+            if origin_scheme not in ("http", "https") or not origin_netloc:
+                raise PermissionError("Invalid Origin header")
+
+            req_host = (self.headers.get("Host") or "").strip().lower()
+            if req_host:
+                parsed_req = urlparse(f"http://{req_host}")
+                req_hostname = (parsed_req.hostname or "").lower()
+                req_port = parsed_req.port
+                same_netloc = origin_netloc == req_host
+                same_loopback = (
+                    origin_host in LOOPBACK_HOSTS
+                    and req_hostname in LOOPBACK_HOSTS
+                    and origin_port == req_port
+                )
+                if not (same_netloc or same_loopback):
+                    raise PermissionError("Cross-origin mutation request rejected")
+            elif origin_host not in LOOPBACK_HOSTS:
+                raise PermissionError("Cross-origin mutation request rejected")
+
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            raise UnsupportedMediaTypeError("Content-Type must be application/json")
+
     def _read_json_body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        if length <= 0:
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            raise ValueError("Chunked transfer encoding is not supported")
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError("Invalid Content-Length header") from exc
+        if length < 0:
+            raise ValueError("Invalid Content-Length header")
+        if length > MAX_REQUEST_BODY_BYTES:
+            raise PayloadTooLargeError(f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes limit")
+        if length == 0:
             return {}
         raw = self.rfile.read(length)
-        data = json.loads(raw.decode("utf-8"))
+        if len(raw) > MAX_REQUEST_BODY_BYTES:
+            raise PayloadTooLargeError(f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes limit")
+        try:
+            decoded = raw.decode("utf-8")
+            data = json.loads(decoded)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid JSON request body: {exc}") from exc
         if not isinstance(data, dict):
             raise ValueError("JSON request body must be an object")
         return data
 
     def _serve_static(self, rel_path: str) -> None:
-        clean = rel_path.lstrip("/") or "index.html"
-        target = (FRONTEND_DIR / clean).resolve()
-        if not str(target).startswith(str(FRONTEND_DIR.resolve())) or not target.is_file():
+        if rel_path == "/favicon.ico" and not (FRONTEND_DIR / "favicon.ico").is_file():
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Content-Length", "0")
+            self._send_security_headers(is_html=False)
+            self.end_headers()
+            return
+
+        base_dir = FRONTEND_DIR.resolve()
+        clean = unquote(rel_path).lstrip("/") or "index.html"
+        target = (base_dir / clean).resolve()
+        if not target.is_relative_to(base_dir) or not target.is_file():
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Static asset not found"})
             return
+
         mime, _ = mimetypes.guess_type(str(target))
+        mime_type = mime or "application/octet-stream"
+        is_text_like = mime_type.startswith("text/") or mime_type in (
+            "application/javascript",
+            "text/javascript",
+            "application/json",
+            "application/xml",
+            "image/svg+xml",
+        )
+        content_type = f"{mime_type}; charset=utf-8" if is_text_like else mime_type
         data = target.read_bytes()
         self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", f"{mime or 'application/octet-stream'}; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
+        self._send_security_headers(is_html=(mime_type == "text/html"))
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self) -> None:
-        parsed = urlparse(self.path)
-        path = parsed.path
-        qs = {k: v[0] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
-
-        if not path.startswith("/api/"):
-            self._serve_static(path)
-            return
-
         try:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = {k: v[0] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
+
+            if not path.startswith("/api/"):
+                self._serve_static(path)
+                return
+
             if path == "/api/health":
                 self._handle_health()
             elif path == "/api/databases":
@@ -119,15 +284,8 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 self._handle_get_conflicts(qs)
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {path}"})
-        except LookupError as exc:
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-        except ValueError as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except mysql_errors.DatabaseError as exc:
-            status = HTTPStatus.UNPROCESSABLE_ENTITY if exc.sqlstate == "45000" else HTTPStatus.BAD_REQUEST
-            self._send_json(status, {"error": exc.msg or str(exc), "sqlstate": exc.sqlstate})
         except Exception as exc:
-            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            self._handle_exception(exc)
 
     def do_POST(self) -> None:
         self._dispatch_mutation("POST")
@@ -139,9 +297,10 @@ class TemporalHandler(BaseHTTPRequestHandler):
         self._dispatch_mutation("DELETE")
 
     def _dispatch_mutation(self, method: str) -> None:
-        parsed = urlparse(self.path)
-        path = parsed.path
         try:
+            self._validate_mutation_request()
+            parsed = urlparse(self.path)
+            path = parsed.path
             body = self._read_json_body()
             if path == "/api/attach" and method == "POST":
                 self._handle_attach(body)
@@ -161,26 +320,17 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 self._handle_resolve_conflict(body)
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown endpoint: {method} {path}"})
-        except LookupError as exc:
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-        except ValueError as exc:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except mysql_errors.DatabaseError as exc:
-            status = HTTPStatus.UNPROCESSABLE_ENTITY if exc.sqlstate == "45000" else HTTPStatus.BAD_REQUEST
-            self._send_json(status, {"error": exc.msg or str(exc), "sqlstate": exc.sqlstate})
         except Exception as exc:
-            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            self._handle_exception(exc)
 
     # ------------------------------------------------------------------
     # Handlers
     # ------------------------------------------------------------------
     def _handle_health(self) -> None:
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (_conn, cur):
             cur.execute("SELECT VERSION(), CURRENT_TIMESTAMP(6)")
             ver, now_ts = cur.fetchone()
-            procs = db_mod.get_installed_procedures(cur)
+            procs = db_mod.get_installed_procedure_specs(cur)
             branch_proc, _ = _pick_proc(procs, ("sp_create_branch", "sp_branch_create"))
             branch_close_proc, _ = _pick_proc(procs, ("sp_close_branch",))
             branch_list_proc, _ = _pick_proc(procs, ("sp_list_branches",))
@@ -219,14 +369,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     },
                 },
             )
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_databases(self) -> None:
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (_conn, cur):
             cur.execute(
                 """
                 SELECT db_name, table_name, pk_column, registered_at
@@ -247,14 +392,16 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     }
                 )
 
+            placeholders = ", ".join(["%s"] * len(SYSTEM_SCHEMAS))
             cur.execute(
-                """
+                f"""
                 SELECT t.TABLE_SCHEMA, t.TABLE_NAME
                   FROM INFORMATION_SCHEMA.TABLES t
                  WHERE t.TABLE_TYPE = 'BASE TABLE'
-                   AND LOWER(t.TABLE_SCHEMA) NOT IN ('temporal_engine', 'mysql', 'information_schema', 'performance_schema', 'sys')
+                   AND LOWER(t.TABLE_SCHEMA) NOT IN ({placeholders})
                  ORDER BY t.TABLE_SCHEMA ASC, t.TABLE_NAME ASC
-                """
+                """,
+                SYSTEM_SCHEMAS,
             )
             unattached = [
                 {"db_name": db_n, "table_name": tbl_n}
@@ -262,9 +409,6 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 if (db_n, tbl_n) not in reg_set
             ]
             self._send_json(HTTPStatus.OK, {"registered": registered, "unattached": unattached})
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_schema(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
@@ -272,9 +416,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name:
             raise ValueError("Query parameters 'db' and 'table' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (_conn, cur):
             pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
             columns = db_mod.get_table_columns(cur, db_name, table_name)
             self._send_json(
@@ -286,9 +428,6 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     "columns": columns,
                 },
             )
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_attach(self, body: dict[str, Any]) -> None:
         db_name = str(body.get("db_name", "")).strip()
@@ -296,15 +435,23 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name:
             raise ValueError("'db_name' and 'table_name' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (conn, cur):
             sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_generate_attach_sql", (db_name, table_name))
             statements = sorted((row["step_order"], row["sql_statement"]) for s in sets for row in s)
             if not statements:
                 raise RuntimeError(f"No DDL returned by sp_generate_attach_sql for {db_name}.{table_name}")
-            for _step, sql_stmt in statements:
-                cur.execute(sql_stmt)
+            for step_order, sql_stmt in statements:
+                try:
+                    cur.execute(sql_stmt)
+                except mysql_errors.DatabaseError as exc:
+                    raise mysql_errors.DatabaseError(
+                        msg=(
+                            f"Attachment failed at DDL step {step_order} for {db_name}.{table_name} "
+                            f"(note: MySQL DDL commits implicitly per statement): {exc.msg or exc}"
+                        ),
+                        errno=exc.errno,
+                        sqlstate=exc.sqlstate,
+                    ) from exc
             conn.commit()
             self._send_json(
                 HTTPStatus.OK,
@@ -314,12 +461,6 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     "statements_executed": len(statements),
                 },
             )
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_get_rows(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
@@ -329,9 +470,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name:
             raise ValueError("Query parameters 'db' and 'table' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (_conn, cur):
             pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
             columns = db_mod.get_table_columns(cur, db_name, table_name)
 
@@ -339,9 +478,14 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 safe_db = db_mod.quote_ident(db_name)
                 safe_tbl = db_mod.quote_ident(table_name)
                 safe_pk = db_mod.quote_ident(pk_col)
-                cur.execute(f"SELECT * FROM {safe_db}.{safe_tbl} ORDER BY {safe_pk} ASC LIMIT 250")
+                cur.execute(
+                    f"SELECT * FROM {safe_db}.{safe_tbl} ORDER BY {safe_pk} ASC LIMIT %s",
+                    (ROW_PREVIEW_LIMIT + 1,),
+                )
                 col_names = list(cur.column_names)
-                rows = [db_mod.serialize_row(col_names, r) for r in cur.fetchall()]
+                fetched = cur.fetchall()
+                truncated = len(fetched) > ROW_PREVIEW_LIMIT
+                rows = [db_mod.serialize_row(col_names, r) for r in fetched[:ROW_PREVIEW_LIMIT]]
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -352,6 +496,8 @@ class TemporalHandler(BaseHTTPRequestHandler):
                         "pk_column": pk_col,
                         "columns": columns,
                         "rows": rows,
+                        "limit": ROW_PREVIEW_LIMIT,
+                        "truncated": truncated,
                     },
                 )
             else:
@@ -359,6 +505,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     cur, "temporal_engine.sp_time_travel", (db_name, table_name, branch_id, None)
                 )
                 tt_rows = sets[0] if sets else []
+                truncated = len(tt_rows) > ROW_PREVIEW_LIMIT
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -368,26 +515,34 @@ class TemporalHandler(BaseHTTPRequestHandler):
                         "branch_id": branch_id,
                         "pk_column": pk_col,
                         "columns": columns,
-                        "rows": tt_rows,
+                        "rows": tt_rows[:ROW_PREVIEW_LIMIT],
+                        "limit": ROW_PREVIEW_LIMIT,
+                        "truncated": truncated,
                     },
                 )
-        finally:
-            cur.close()
-            conn.close()
 
     @staticmethod
     def _coerce_value(col_meta: dict[str, Any], raw_val: Any) -> Any:
         if raw_val == "" and col_meta["nullable"]:
             return None
-        if raw_val is None or not isinstance(raw_val, str):
-            return raw_val
         dtype = (col_meta.get("data_type") or "").lower()
+        if dtype == "json" and isinstance(raw_val, (dict, list)):
+            return _dumps_json_exact(raw_val)
+        if raw_val is None or not isinstance(raw_val, str):
+            if dtype in ("decimal", "numeric") and isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                return Decimal(str(raw_val))
+            return raw_val
         if dtype in ("int", "bigint", "smallint", "tinyint", "mediumint"):
             try:
                 return int(raw_val)
             except ValueError:
                 return raw_val
-        if dtype in ("decimal", "numeric", "float", "double"):
+        if dtype in ("decimal", "numeric"):
+            try:
+                return Decimal(raw_val.strip())
+            except (InvalidOperation, ValueError):
+                return raw_val
+        if dtype in ("float", "double"):
             try:
                 return float(raw_val)
             except ValueError:
@@ -396,7 +551,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
     def _prepare_write_payload(
         self, cur, db_name: str, table_name: str, payload: dict[str, Any], include_pk: bool
-    ) -> tuple[str, list[str], list[Any]]:
+    ) -> tuple[str, list[str], list[Any], dict[str, dict[str, Any]]]:
         pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
         meta_cols = db_mod.get_table_columns(cur, db_name, table_name)
         valid_cols = {c["name"]: c for c in meta_cols}
@@ -411,7 +566,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             col_meta = valid_cols[key]
             vals.append(self._coerce_value(col_meta, raw_val))
             cols.append(key)
-        return pk_col, cols, vals
+        return pk_col, cols, vals, valid_cols
 
     def _handle_insert_row(self, body: dict[str, Any]) -> None:
         db_name = str(body.get("db_name", "")).strip()
@@ -422,21 +577,24 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name or not isinstance(row_data, dict):
             raise ValueError("'db_name', 'table_name', and object 'data' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            pk_col, cols, vals = self._prepare_write_payload(cur, db_name, table_name, row_data, include_pk=True)
-            meta_by_name = {c["name"]: c for c in db_mod.get_table_columns(cur, db_name, table_name)}
+        with db_mod.connection_scope() as (conn, cur):
+            pk_col, cols, vals, meta_by_name = self._prepare_write_payload(
+                cur, db_name, table_name, row_data, include_pk=True
+            )
             cleaned_cols, cleaned_vals = [], []
             for c, v in zip(cols, vals):
-                if c == pk_col and meta_by_name[c]["auto_increment"] and (v is None or v == ""):
+                col_meta = meta_by_name[c]
+                if c == pk_col and col_meta["auto_increment"] and (v is None or v == ""):
+                    continue
+                if col_meta.get("default_generated") and (v is None or v == ""):
                     continue
                 cleaned_cols.append(c)
                 cleaned_vals.append(v)
 
             if branch_id != "main":
-                procs = db_mod.get_installed_procedures(cur)
-                if "sp_record_branch_change" not in procs:
+                procs = db_mod.get_installed_procedure_specs(cur)
+                proc_name, param_specs = _pick_proc(procs, ("sp_record_branch_change",))
+                if not proc_name:
                     self._send_json(
                         HTTPStatus.NOT_IMPLEMENTED,
                         {
@@ -447,11 +605,44 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     return
 
                 snapshot = dict(zip(cleaned_cols, cleaned_vals))
-                if pk_col in snapshot and str(snapshot[pk_col]).strip() != "":
+                pk_meta = meta_by_name[pk_col]
+                if pk_col in snapshot and snapshot[pk_col] is not None and str(snapshot[pk_col]).strip() != "":
                     entity_pk = str(snapshot[pk_col]).strip()
-                else:
+                    call_args = _bind_proc_args(
+                        proc_name,
+                        param_specs,
+                        {
+                            "p_db_name": db_name,
+                            "p_table_name": table_name,
+                            "p_branch_id": branch_id,
+                            "p_entity_pk": entity_pk,
+                            "p_op_type": "INSERT",
+                            "p_row_data": _dumps_json_exact(snapshot),
+                            "p_acted_by": actor,
+                        },
+                        (db_name, table_name, branch_id, entity_pk, "INSERT", _dumps_json_exact(snapshot), actor),
+                    )
+                    db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+                    conn.commit()
+                    self._send_json(HTTPStatus.CREATED, {"inserted_pk": entity_pk, "branch_id": branch_id})
+                    return
+
+                if not pk_meta["auto_increment"]:
+                    raise ValueError(
+                        f"Primary key '{pk_col}' is required when inserting into non-AUTO_INCREMENT table "
+                        f"'{db_name}.{table_name}' on branch '{branch_id}'"
+                    )
+
+                # Guard synthetic AUTO_INCREMENT allocation across concurrent branch inserts
+                lock_name = f"te_pk:{db_name}.{table_name}"
+                cur.execute("SELECT GET_LOCK(%s, 5)", (lock_name,))
+                got_lock = cur.fetchone()[0]
+                if got_lock != 1:
+                    raise RuntimeError(f"Timed out acquiring PK lock for {db_name}.{table_name}")
+                try:
                     cur.execute(
-                        f"SELECT COALESCE(MAX({db_mod.quote_ident(pk_col)}), 0) FROM {db_mod.quote_ident(db_name)}.{db_mod.quote_ident(table_name)}"
+                        f"SELECT COALESCE(MAX({db_mod.quote_ident(pk_col)}), 0) "
+                        f"FROM {db_mod.quote_ident(db_name)}.{db_mod.quote_ident(table_name)}"
                     )
                     live_max = int(cur.fetchone()[0] or 0)
                     cur.execute(
@@ -466,13 +657,28 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     next_id = max(live_max, ledger_max) + 1
                     snapshot[pk_col] = next_id
                     entity_pk = str(next_id)
-
-                db_mod.call_proc_dicts(
-                    cur,
-                    "temporal_engine.sp_record_branch_change",
-                    (db_name, table_name, branch_id, entity_pk, "INSERT", json.dumps(snapshot), actor),
-                )
-                conn.commit()
+                    call_args = _bind_proc_args(
+                        proc_name,
+                        param_specs,
+                        {
+                            "p_db_name": db_name,
+                            "p_table_name": table_name,
+                            "p_branch_id": branch_id,
+                            "p_entity_pk": entity_pk,
+                            "p_op_type": "INSERT",
+                            "p_row_data": _dumps_json_exact(snapshot),
+                            "p_acted_by": actor,
+                        },
+                        (db_name, table_name, branch_id, entity_pk, "INSERT", _dumps_json_exact(snapshot), actor),
+                    )
+                    db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+                    conn.commit()
+                finally:
+                    try:
+                        cur.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
+                        cur.fetchone()
+                    except Exception:
+                        pass
                 self._send_json(HTTPStatus.CREATED, {"inserted_pk": entity_pk, "branch_id": branch_id})
                 return
 
@@ -485,14 +691,12 @@ class TemporalHandler(BaseHTTPRequestHandler):
             sql = f"INSERT INTO {db_mod.quote_ident(db_name)}.{db_mod.quote_ident(table_name)} ({col_sql}) VALUES ({ph_sql})"
             cur.execute(sql, tuple(cleaned_vals))
             inserted_id = cur.lastrowid
+            if not inserted_id:
+                supplied = dict(zip(cleaned_cols, cleaned_vals))
+                if pk_col in supplied and supplied[pk_col] is not None:
+                    inserted_id = db_mod.serialize_value(supplied[pk_col])
             conn.commit()
             self._send_json(HTTPStatus.CREATED, {"inserted_pk": inserted_id, "branch_id": branch_id})
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_update_row(self, body: dict[str, Any]) -> None:
         db_name = str(body.get("db_name", "")).strip()
@@ -504,16 +708,17 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name or pk_value is None or not isinstance(row_data, dict):
             raise ValueError("'db_name', 'table_name', 'pk_value', and object 'data' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            pk_col, cols, vals = self._prepare_write_payload(cur, db_name, table_name, row_data, include_pk=False)
+        with db_mod.connection_scope() as (conn, cur):
+            pk_col, cols, vals, meta_by_name = self._prepare_write_payload(
+                cur, db_name, table_name, row_data, include_pk=False
+            )
             if not cols:
                 raise ValueError("No updatable columns supplied")
 
             if branch_id != "main":
-                procs = db_mod.get_installed_procedures(cur)
-                if "sp_record_branch_change" not in procs:
+                procs = db_mod.get_installed_procedure_specs(cur)
+                proc_name, param_specs = _pick_proc(procs, ("sp_record_branch_change",))
+                if not proc_name:
                     self._send_json(
                         HTTPStatus.NOT_IMPLEMENTED,
                         {
@@ -526,21 +731,34 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 sets = db_mod.call_proc_dicts(
                     cur, "temporal_engine.sp_time_travel", (db_name, table_name, branch_id, None)
                 )
-                base_row: dict[str, Any] = {}
+                base_row: dict[str, Any] | None = None
                 for r in (sets[0] if sets else []):
                     if str(r.get("entity_pk")) == str(pk_value) and isinstance(r.get("row_data"), dict):
                         base_row = dict(r["row_data"])
                         break
-                meta_by_name = {c["name"]: c for c in db_mod.get_table_columns(cur, db_name, table_name)}
+                if base_row is None:
+                    raise LookupError(f"Row {pk_col}={pk_value} does not exist on branch '{branch_id}'")
+
                 base_row[pk_col] = self._coerce_value(meta_by_name[pk_col], pk_value)
                 for c, v in zip(cols, vals):
                     base_row[c] = v
 
-                db_mod.call_proc_dicts(
-                    cur,
-                    "temporal_engine.sp_record_branch_change",
-                    (db_name, table_name, branch_id, str(pk_value), "UPDATE", json.dumps(base_row), actor),
+                snap_json = _dumps_json_exact(base_row)
+                call_args = _bind_proc_args(
+                    proc_name,
+                    param_specs,
+                    {
+                        "p_db_name": db_name,
+                        "p_table_name": table_name,
+                        "p_branch_id": branch_id,
+                        "p_entity_pk": str(pk_value),
+                        "p_op_type": "UPDATE",
+                        "p_row_data": snap_json,
+                        "p_acted_by": actor,
+                    },
+                    (db_name, table_name, branch_id, str(pk_value), "UPDATE", snap_json, actor),
                 )
+                db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
                 conn.commit()
                 self._send_json(HTTPStatus.OK, {"updated_rows": 1, "pk_value": pk_value, "branch_id": branch_id})
                 return
@@ -555,12 +773,6 @@ class TemporalHandler(BaseHTTPRequestHandler):
             affected = cur.rowcount
             conn.commit()
             self._send_json(HTTPStatus.OK, {"updated_rows": affected, "pk_value": pk_value, "branch_id": branch_id})
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_delete_row(self, body: dict[str, Any]) -> None:
         db_name = str(body.get("db_name", "")).strip()
@@ -571,13 +783,12 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name or pk_value is None:
             raise ValueError("'db_name', 'table_name', and 'pk_value' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (conn, cur):
             pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
             if branch_id != "main":
-                procs = db_mod.get_installed_procedures(cur)
-                if "sp_record_branch_change" not in procs:
+                procs = db_mod.get_installed_procedure_specs(cur)
+                proc_name, param_specs = _pick_proc(procs, ("sp_record_branch_change",))
+                if not proc_name:
                     self._send_json(
                         HTTPStatus.NOT_IMPLEMENTED,
                         {
@@ -586,11 +797,31 @@ class TemporalHandler(BaseHTTPRequestHandler):
                         },
                     )
                     return
-                db_mod.call_proc_dicts(
-                    cur,
-                    "temporal_engine.sp_record_branch_change",
+
+                sets = db_mod.call_proc_dicts(
+                    cur, "temporal_engine.sp_time_travel", (db_name, table_name, branch_id, None)
+                )
+                exists_on_branch = any(
+                    str(r.get("entity_pk")) == str(pk_value) for r in (sets[0] if sets else [])
+                )
+                if not exists_on_branch:
+                    raise LookupError(f"Row {pk_col}={pk_value} does not exist on branch '{branch_id}'")
+
+                call_args = _bind_proc_args(
+                    proc_name,
+                    param_specs,
+                    {
+                        "p_db_name": db_name,
+                        "p_table_name": table_name,
+                        "p_branch_id": branch_id,
+                        "p_entity_pk": str(pk_value),
+                        "p_op_type": "DELETE",
+                        "p_row_data": None,
+                        "p_acted_by": actor,
+                    },
                     (db_name, table_name, branch_id, str(pk_value), "DELETE", None, actor),
                 )
+                db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
                 conn.commit()
                 self._send_json(HTTPStatus.OK, {"deleted_rows": 1, "pk_value": pk_value, "branch_id": branch_id})
                 return
@@ -604,12 +835,6 @@ class TemporalHandler(BaseHTTPRequestHandler):
             affected = cur.rowcount
             conn.commit()
             self._send_json(HTTPStatus.OK, {"deleted_rows": affected, "pk_value": pk_value, "branch_id": branch_id})
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_time_travel(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
@@ -619,6 +844,10 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name:
             raise ValueError("Query parameters 'db' and 'table' are required")
         if target_ts is not None:
+            if not TIMESTAMP_RE.match(target_ts):
+                raise ValueError(
+                    "Invalid timestamp format. Expected YYYY-MM-DD HH:MM:SS[.ffffff]."
+                )
             try:
                 datetime.fromisoformat(target_ts)
             except ValueError as exc:
@@ -626,9 +855,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     "Invalid timestamp format. Expected YYYY-MM-DD HH:MM:SS[.ffffff]."
                 ) from exc
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (_conn, cur):
             pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
             sets = db_mod.call_proc_dicts(
                 cur, "temporal_engine.sp_time_travel", (db_name, table_name, branch_id, target_ts)
@@ -645,9 +872,6 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     "rows": rows,
                 },
             )
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_timeline(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
@@ -657,9 +881,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name or not entity_pk:
             raise ValueError("Query parameters 'db', 'table', and 'pk' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (_conn, cur):
             db_mod.validate_registered_table(cur, db_name, table_name)
             sets = db_mod.call_proc_dicts(
                 cur, "temporal_engine.sp_record_timeline", (db_name, table_name, entity_pk, branch_id)
@@ -675,24 +897,16 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     "intervals": intervals,
                 },
             )
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_verify_chain(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
         if not db_name:
             raise ValueError("Query parameter 'db' is required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (_conn, cur):
             sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_verify_audit_chain", (db_name,))
             result = sets[0][0] if sets and sets[0] else {}
             self._send_json(HTTPStatus.OK, result)
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_ledger(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
@@ -701,9 +915,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name:
             raise ValueError("Query parameter 'db' is required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
+        with db_mod.connection_scope() as (_conn, cur):
             if table_name:
                 cur.execute(
                     """
@@ -731,21 +943,19 @@ class TemporalHandler(BaseHTTPRequestHandler):
             cols = list(cur.column_names)
             entries = [db_mod.serialize_row(cols, r) for r in cur.fetchall()]
             self._send_json(HTTPStatus.OK, {"db_name": db_name, "entries": entries})
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_get_branches(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
         if not db_name:
             raise ValueError("Query parameter 'db' is required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            procs = db_mod.get_installed_procedures(cur)
+        with db_mod.connection_scope() as (_conn, cur):
+            procs = db_mod.get_installed_procedure_specs(cur)
             if "sp_list_branches" in procs:
-                sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_list_branches", (db_name,))
+                call_args = _bind_proc_args(
+                    "sp_list_branches", procs["sp_list_branches"], {"p_db_name": db_name}, (db_name,)
+                )
+                sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_list_branches", call_args)
                 branches = sets[0] if sets else []
             else:
                 cur.execute(
@@ -760,21 +970,22 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 cols = list(cur.column_names)
                 branches = [db_mod.serialize_row(cols, r) for r in cur.fetchall()]
             self._send_json(HTTPStatus.OK, {"db_name": db_name, "branches": branches})
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_get_conflicts(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
         if not db_name:
             raise ValueError("Query parameter 'db' is required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            procs = db_mod.get_installed_procedures(cur)
+        with db_mod.connection_scope() as (_conn, cur):
+            procs = db_mod.get_installed_procedure_specs(cur)
             if "sp_list_conflicts" in procs:
-                sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_list_conflicts", (db_name, None, None))
+                call_args = _bind_proc_args(
+                    "sp_list_conflicts",
+                    procs["sp_list_conflicts"],
+                    {"p_db_name": db_name, "p_table_name": None, "p_status": None},
+                    (db_name, None, None),
+                )
+                sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_list_conflicts", call_args)
                 conflicts = sets[0] if sets else []
             else:
                 cur.execute(
@@ -791,9 +1002,6 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 cols = list(cur.column_names)
                 conflicts = [db_mod.serialize_row(cols, r) for r in cur.fetchall()]
             self._send_json(HTTPStatus.OK, {"db_name": db_name, "conflicts": conflicts})
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_create_branch(self, body: dict[str, Any]) -> None:
         db_name = str(body.get("db_name", "")).strip()
@@ -803,11 +1011,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not branch_id:
             raise ValueError("'db_name' and 'branch_id' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            procs = db_mod.get_installed_procedures(cur)
-            proc_name, params = _pick_proc(procs, ("sp_create_branch", "sp_branch_create"))
+        with db_mod.connection_scope() as (conn, cur):
+            procs = db_mod.get_installed_procedure_specs(cur)
+            proc_name, param_specs = _pick_proc(procs, ("sp_create_branch", "sp_branch_create"))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
@@ -827,16 +1033,12 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 "p_acted_by": created_by,
                 "p_base_timestamp": _clean_ts(body.get("base_timestamp")),
             }
-            call_args = tuple(args_map.get(p) for p in params) if params else (db_name, branch_id, parent_branch, created_by)
+            call_args = _bind_proc_args(
+                proc_name, param_specs, args_map, (db_name, branch_id, parent_branch, created_by)
+            )
             sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.CREATED, {"procedure": proc_name, "results": sets})
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_close_branch(self, body: dict[str, Any]) -> None:
         db_name = str(body.get("db_name", "")).strip()
@@ -844,11 +1046,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not branch_id:
             raise ValueError("'db_name' and 'branch_id' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            procs = db_mod.get_installed_procedures(cur)
-            proc_name, _ = _pick_proc(procs, ("sp_close_branch",))
+        with db_mod.connection_scope() as (conn, cur):
+            procs = db_mod.get_installed_procedure_specs(cur)
+            proc_name, param_specs = _pick_proc(procs, ("sp_close_branch",))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
@@ -859,15 +1059,15 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", (db_name, branch_id))
+            call_args = _bind_proc_args(
+                proc_name,
+                param_specs,
+                {"p_db_name": db_name, "p_branch_id": branch_id},
+                (db_name, branch_id),
+            )
+            sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.OK, {"procedure": proc_name, "results": sets})
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_diff(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
@@ -877,11 +1077,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not table_name or not source_branch:
             raise ValueError("Query parameters 'db', 'table', and 'source' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            procs = db_mod.get_installed_procedures(cur)
-            proc_name, params = _pick_proc(procs, ("sp_branch_diff", "sp_diff_branches", "sp_diff"))
+        with db_mod.connection_scope() as (_conn, cur):
+            procs = db_mod.get_installed_procedure_specs(cur)
+            proc_name, param_specs = _pick_proc(procs, ("sp_branch_diff", "sp_diff_branches", "sp_diff"))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
@@ -898,12 +1096,11 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 "p_source_branch": source_branch,
                 "p_target_branch": target_branch,
             }
-            call_args = tuple(args_map.get(p) for p in params) if params else (db_name, table_name, source_branch, target_branch)
+            call_args = _bind_proc_args(
+                proc_name, param_specs, args_map, (db_name, table_name, source_branch, target_branch)
+            )
             sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
             self._send_json(HTTPStatus.OK, {"procedure": proc_name, "rows": sets[0] if sets else []})
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_merge_branch(self, body: dict[str, Any]) -> None:
         db_name = str(body.get("db_name", "")).strip()
@@ -914,11 +1111,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if not db_name or not source_branch:
             raise ValueError("'db_name' and 'source_branch' are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            procs = db_mod.get_installed_procedures(cur)
-            proc_name, params = _pick_proc(procs, ("sp_merge_branch", "sp_branch_merge", "sp_merge"))
+        with db_mod.connection_scope() as (conn, cur):
+            procs = db_mod.get_installed_procedure_specs(cur)
+            proc_name, param_specs = _pick_proc(procs, ("sp_merge_branch", "sp_branch_merge", "sp_merge"))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
@@ -937,16 +1132,12 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 "p_acted_by": acted_by,
                 "p_merged_by": acted_by,
             }
-            call_args = tuple(args_map.get(p) for p in params) if params else (db_name, table_name, source_branch, target_branch, acted_by)
+            call_args = _bind_proc_args(
+                proc_name, param_specs, args_map, (db_name, table_name, source_branch, target_branch, acted_by)
+            )
             sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.OK, {"procedure": proc_name, "results": sets})
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
-            conn.close()
 
     def _handle_resolve_conflict(self, body: dict[str, Any]) -> None:
         conflict_id = body.get("conflict_id")
@@ -956,11 +1147,24 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if conflict_id is None or choice not in {"SOURCE", "TARGET", "MANUAL"}:
             raise ValueError("'conflict_id' and 'resolution_choice' (SOURCE|TARGET|MANUAL) are required")
 
-        conn = db_mod.get_connection()
-        cur = conn.cursor()
-        try:
-            procs = db_mod.get_installed_procedures(cur)
-            proc_name, params = _pick_proc(procs, ("sp_resolve_conflict", "sp_resolve_merge_conflict"))
+        manual_str: str | None = None
+        if choice == "MANUAL":
+            if isinstance(manual_json, dict):
+                manual_str = _dumps_json_exact(manual_json)
+            elif isinstance(manual_json, str) and manual_json.strip():
+                try:
+                    parsed_manual = json.loads(manual_json)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"'manual_snapshot' must be valid JSON: {exc}") from exc
+                if not isinstance(parsed_manual, dict):
+                    raise ValueError("'manual_snapshot' must be a JSON object")
+                manual_str = _dumps_json_exact(parsed_manual)
+            else:
+                raise ValueError("'manual_snapshot' must be a non-null JSON object when resolution_choice is MANUAL")
+
+        with db_mod.connection_scope() as (conn, cur):
+            procs = db_mod.get_installed_procedure_specs(cur)
+            proc_name, param_specs = _pick_proc(procs, ("sp_resolve_conflict", "sp_resolve_merge_conflict"))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
@@ -971,7 +1175,6 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            manual_str = json.dumps(manual_json) if isinstance(manual_json, (dict, list)) else manual_json
             args_map = {
                 "p_conflict_id": int(conflict_id),
                 "p_resolution_choice": choice,
@@ -979,16 +1182,12 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 "p_manual_snapshot": manual_str,
                 "p_acted_by": acted_by,
             }
-            call_args = tuple(args_map.get(p) for p in params) if params else (int(conflict_id), choice, manual_str, acted_by)
+            call_args = _bind_proc_args(
+                proc_name, param_specs, args_map, (int(conflict_id), choice, manual_str, acted_by)
+            )
             sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.OK, {"procedure": proc_name, "results": sets})
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            cur.close()
-            conn.close()
 
 
 def run_server(host: str | None = None, port: int | None = None) -> None:
