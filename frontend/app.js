@@ -5,6 +5,7 @@
     health: null,
     registered: [],
     unattached: [],
+    schemas: [],
     dbName: "",
     tableName: "",
     branchId: "main",
@@ -30,6 +31,7 @@
     selectBranch: document.getElementById("select-branch"),
     inputActor: document.getElementById("input-actor"),
     btnRefreshAll: document.getElementById("btn-refresh-all"),
+    btnOpenCreate: document.getElementById("btn-open-create"),
     btnOpenAttach: document.getElementById("btn-open-attach"),
     btnAddRow: document.getElementById("btn-add-row"),
     editorSourceLabel: document.getElementById("editor-source-label"),
@@ -67,6 +69,21 @@
     rowDialogSubmit: document.getElementById("row-dialog-submit"),
     deleteDialog: document.getElementById("delete-dialog"),
     deleteDialogMsg: document.getElementById("delete-dialog-msg"),
+    createDialog: document.getElementById("create-dialog"),
+    createDialogForm: document.getElementById("create-dialog-form"),
+    createDbName: document.getElementById("create-db-name"),
+    existingSchemas: document.getElementById("existing-schemas"),
+    createTableName: document.getElementById("create-table-name"),
+    createPkCol: document.getElementById("create-pk-col"),
+    createPkType: document.getElementById("create-pk-type"),
+    createColsList: document.getElementById("create-cols-list"),
+    btnAddCol: document.getElementById("btn-add-col"),
+    createAutoAttach: document.getElementById("create-auto-attach"),
+    createDialogError: document.getElementById("create-dialog-error"),
+    createDialogClose: document.getElementById("create-dialog-close"),
+    createDialogCancel: document.getElementById("create-dialog-cancel"),
+    btnCreateDbOnly: document.getElementById("btn-create-db-only"),
+    createDialogSubmit: document.getElementById("create-dialog-submit"),
     attachDialog: document.getElementById("attach-dialog"),
     attachDialogForm: document.getElementById("attach-dialog-form"),
     attachCandidate: document.getElementById("attach-candidate"),
@@ -329,6 +346,7 @@
     const data = await api("/api/databases", { signal });
     state.registered = data.registered || [];
     state.unattached = data.unattached || [];
+    state.schemas = data.schemas || [];
 
     const dbNames = [...new Set(state.registered.map((r) => r.db_name))];
     els.selectDb.innerHTML = "";
@@ -376,6 +394,13 @@
       opt.value = `${item.db_name}.${item.table_name}`;
       opt.textContent = `${item.db_name}.${item.table_name}`;
       els.attachCandidate.appendChild(opt);
+    }
+
+    els.existingSchemas.innerHTML = "";
+    for (const schemaName of state.schemas) {
+      const opt = document.createElement("option");
+      opt.value = schemaName;
+      els.existingSchemas.appendChild(opt);
     }
   }
 
@@ -1156,6 +1181,188 @@
   els.btnVerifyChain.addEventListener("click", () => {
     withBusy(els.btnVerifyChain, () => verifyChain()).catch((err) => {
       if (!isAbortError(err)) announce(err.message, "error");
+    });
+  });
+
+  // Create Database / Table Modal
+  const CREATE_COL_TYPES = [
+    "VARCHAR(120)",
+    "VARCHAR(64)",
+    "VARCHAR(255)",
+    "INT",
+    "BIGINT",
+    "DECIMAL(10,2)",
+    "DATE",
+    "DATETIME",
+    "TEXT",
+    "BOOLEAN",
+    "JSON",
+  ];
+
+  function addCreateColumnRow(name = "", type = "VARCHAR(120)", nullable = false) {
+    const row = document.createElement("div");
+    row.className = "col-builder-row";
+
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "col-name-input";
+    nameInput.placeholder = "column_name";
+    nameInput.value = name;
+    nameInput.autocomplete = "off";
+    nameInput.spellcheck = false;
+
+    const typeSelect = document.createElement("select");
+    typeSelect.className = "col-type-select";
+    for (const t of CREATE_COL_TYPES) {
+      const opt = document.createElement("option");
+      opt.value = t;
+      opt.textContent = t;
+      if (t === type) opt.selected = true;
+      typeSelect.appendChild(opt);
+    }
+
+    const nullLabel = document.createElement("label");
+    nullLabel.className = "inline-check";
+    const nullCb = document.createElement("input");
+    nullCb.type = "checkbox";
+    nullCb.className = "col-null-check";
+    nullCb.checked = nullable;
+    const nullSpan = document.createElement("span");
+    nullSpan.textContent = "Null";
+    nullLabel.appendChild(nullCb);
+    nullLabel.appendChild(nullSpan);
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn btn-danger btn-sm";
+    rmBtn.textContent = "Remove";
+    rmBtn.addEventListener("click", () => {
+      if (els.createColsList.children.length > 1) {
+        row.remove();
+      }
+    });
+
+    row.appendChild(nameInput);
+    row.appendChild(typeSelect);
+    row.appendChild(nullLabel);
+    row.appendChild(rmBtn);
+    els.createColsList.appendChild(row);
+  }
+
+  function resetCreateDialog() {
+    els.createDialogError.hidden = true;
+    els.createDbName.value = "";
+    els.createTableName.value = "";
+    els.createPkCol.value = "id";
+    els.createPkType.value = "INT AUTO_INCREMENT";
+    els.createAutoAttach.checked = true;
+    els.createColsList.innerHTML = "";
+    addCreateColumnRow("", "VARCHAR(120)", false);
+  }
+
+  els.btnOpenCreate.addEventListener("click", () => {
+    resetCreateDialog();
+    els.createDialog.showModal();
+  });
+  els.createDialogClose.addEventListener("click", () => els.createDialog.close());
+  els.createDialogCancel.addEventListener("click", () => els.createDialog.close());
+  els.createDialog.addEventListener("close", () => {
+    els.createDialog.returnValue = "";
+  });
+  els.btnAddCol.addEventListener("click", () => addCreateColumnRow());
+
+  els.btnCreateDbOnly.addEventListener("click", async () => {
+    els.createDialogError.hidden = true;
+    const dbName = els.createDbName.value.trim();
+    if (!dbName) {
+      els.createDialogError.textContent = "Database name is required.";
+      els.createDialogError.hidden = false;
+      return;
+    }
+    await withBusy(els.btnCreateDbOnly, async () => {
+      try {
+        await api("/api/databases", {
+          method: "POST",
+          body: JSON.stringify({ db_name: dbName }),
+        });
+        els.createDialog.close();
+        await refreshAll();
+        announce(`Database '${dbName}' is ready.`, "ok");
+      } catch (err) {
+        if (!isAbortError(err)) {
+          els.createDialogError.textContent = err.message;
+          els.createDialogError.hidden = false;
+        }
+      }
+    });
+  });
+
+  els.createDialogForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    els.createDialogError.hidden = true;
+    const dbName = els.createDbName.value.trim();
+    const tableName = els.createTableName.value.trim();
+    const pkColumn = els.createPkCol.value.trim() || "id";
+    const pkType = els.createPkType.value;
+    const autoAttach = els.createAutoAttach.checked;
+
+    if (!dbName) {
+      els.createDialogError.textContent = "Database name is required.";
+      els.createDialogError.hidden = false;
+      return;
+    }
+    if (!tableName) {
+      els.createDialogError.textContent = "Table name is required (or click 'Create DB Only').";
+      els.createDialogError.hidden = false;
+      return;
+    }
+
+    const columns = [];
+    for (const row of els.createColsList.querySelectorAll(".col-builder-row")) {
+      const colName = row.querySelector(".col-name-input").value.trim();
+      const colType = row.querySelector(".col-type-select").value;
+      const nullable = row.querySelector(".col-null-check").checked;
+      if (!colName) continue;
+      columns.push({ name: colName, type: colType, nullable });
+    }
+    if (!columns.length) {
+      els.createDialogError.textContent = "Add at least one column name.";
+      els.createDialogError.hidden = false;
+      return;
+    }
+
+    await withBusy(els.createDialogSubmit, async () => {
+      try {
+        await api("/api/tables", {
+          method: "POST",
+          body: JSON.stringify({
+            db_name: dbName,
+            table_name: tableName,
+            pk_column: pkColumn,
+            pk_type: pkType,
+            auto_attach: autoAttach,
+            columns,
+          }),
+        });
+        if (autoAttach) {
+          state.dbName = dbName;
+          state.tableName = tableName;
+          state.branchId = "main";
+        }
+        els.createDialog.close();
+        await refreshAll();
+        announce(
+          autoAttach
+            ? `Created and attached ${dbName}.${tableName}.`
+            : `Created ${dbName}.${tableName} (use Attach Table to enable history).`,
+          "ok"
+        );
+      } catch (err) {
+        if (!isAbortError(err)) {
+          els.createDialogError.textContent = err.message;
+          els.createDialogError.hidden = false;
+        }
+      }
     });
   });
 

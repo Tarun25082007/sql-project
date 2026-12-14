@@ -56,13 +56,22 @@ if errorlevel 1 (
     )
 )
 
-REM 5. Wait for API_PORT to bind, then open browser
+REM 5. Ensure clean showcase databases exist (removes leftover QA tables if present)
+python backend\setup_db.py --clean-start
+if errorlevel 1 (
+    echo.
+    echo [ERROR] Database initialization failed. Ensure MySQL 8.0+ is running and .env credentials are valid.
+    pause
+    exit /b 1
+)
+
+REM 6. Wait for API_PORT to bind, then open browser
 start "" powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 30;$i++){try{$c=New-Object Net.Sockets.TcpClient('%PROBE_HOST%',%API_PORT%);$c.Close();Start-Process 'http://%PROBE_HOST%:%API_PORT%';break}catch{Start-Sleep -Milliseconds 300}}"
 
-REM 6. Run the app
+REM 7. Run the app
 python backend\app.py
 
-REM 6. Check error level
+REM 8. Check error level
 if errorlevel 1 (
     echo.
     echo [ERROR] Temporal Engine application exited with an error.

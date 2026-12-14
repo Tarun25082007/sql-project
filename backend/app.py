@@ -32,7 +32,43 @@ SYSTEM_SCHEMAS = ("temporal", "mysql", "information_schema", "performance_schema
 MAX_REQUEST_BODY_BYTES = 1_048_576
 ROW_PREVIEW_LIMIT = 250
 TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$")
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+VARCHAR_RE = re.compile(r"^VARCHAR\((\d{1,5})\)$")
+DECIMAL_RE = re.compile(r"^DECIMAL\((\d{1,2}),\s*(\d{1,2})\)$")
+SIMPLE_COL_TYPES = frozenset({"INT", "BIGINT", "SMALLINT", "BOOLEAN", "TEXT", "DATE", "DATETIME", "DATETIME(6)", "TIMESTAMP", "DOUBLE", "FLOAT", "JSON"})
+PK_TYPE_SQL = {
+    "INT AUTO_INCREMENT": "INT NOT NULL AUTO_INCREMENT",
+    "BIGINT AUTO_INCREMENT": "BIGINT NOT NULL AUTO_INCREMENT",
+    "INT": "INT NOT NULL",
+    "VARCHAR(64)": "VARCHAR(64) NOT NULL",
+}
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _validate_ident(raw: Any, label: str) -> str:
+    val = str(raw or "").strip()
+    if not IDENT_RE.match(val):
+        raise ValueError(f"Invalid {label}: use 1-64 letters, digits, or underscores starting with a letter or '_'")
+    return val
+
+
+def _validate_col_type(raw: Any) -> str:
+    val = re.sub(r"\s+", " ", str(raw or "").strip().upper())
+    if val in SIMPLE_COL_TYPES:
+        return val
+    m = VARCHAR_RE.match(val)
+    if m:
+        n = int(m.group(1))
+        if 1 <= n <= 16000:
+            return f"VARCHAR({n})"
+        raise ValueError("VARCHAR length must be between 1 and 16000")
+    m = DECIMAL_RE.match(val)
+    if m:
+        p, s = int(m.group(1)), int(m.group(2))
+        if 1 <= p <= 65 and 0 <= s <= 30 and s <= p:
+            return f"DECIMAL({p},{s})"
+        raise ValueError("Invalid DECIMAL(precision,scale)")
+    raise ValueError(f"Unsupported column type '{raw}'")
 
 
 class PayloadTooLargeError(Exception):
@@ -302,7 +338,11 @@ class TemporalHandler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             path = parsed.path
             body = self._read_json_body()
-            if path == "/api/attach" and method == "POST":
+            if path == "/api/databases" and method == "POST":
+                self._handle_create_database(body)
+            elif path == "/api/tables" and method == "POST":
+                self._handle_create_table(body)
+            elif path == "/api/attach" and method == "POST":
                 self._handle_attach(body)
             elif path == "/api/rows" and method == "POST":
                 self._handle_insert_row(body)
@@ -395,6 +435,17 @@ class TemporalHandler(BaseHTTPRequestHandler):
             placeholders = ", ".join(["%s"] * len(SYSTEM_SCHEMAS))
             cur.execute(
                 f"""
+                SELECT SCHEMA_NAME
+                  FROM INFORMATION_SCHEMA.SCHEMATA
+                 WHERE LOWER(SCHEMA_NAME) NOT IN ({placeholders})
+                 ORDER BY SCHEMA_NAME ASC
+                """,
+                SYSTEM_SCHEMAS,
+            )
+            schemas = [row[0] for row in cur.fetchall()]
+
+            cur.execute(
+                f"""
                 SELECT t.TABLE_SCHEMA, t.TABLE_NAME
                   FROM INFORMATION_SCHEMA.TABLES t
                  WHERE t.TABLE_TYPE = 'BASE TABLE'
@@ -408,7 +459,10 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 for db_n, tbl_n in cur.fetchall()
                 if (db_n, tbl_n) not in reg_set
             ]
-            self._send_json(HTTPStatus.OK, {"registered": registered, "unattached": unattached})
+            self._send_json(
+                HTTPStatus.OK,
+                {"registered": registered, "unattached": unattached, "schemas": schemas},
+            )
 
     def _handle_schema(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
@@ -429,6 +483,106 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 },
             )
 
+    @staticmethod
+    def _attach_table(conn, cur, db_name: str, table_name: str) -> int:
+        sets = db_mod.call_proc_dicts(cur, "temporal.sp_attach", (db_name, table_name))
+        statements = sorted((row["step_order"], row["sql_statement"]) for s in sets for row in s)
+        if not statements:
+            raise RuntimeError(f"No DDL returned by sp_attach for {db_name}.{table_name}")
+        for step_order, sql_stmt in statements:
+            try:
+                cur.execute(sql_stmt)
+            except mysql_errors.DatabaseError as exc:
+                raise mysql_errors.DatabaseError(
+                    msg=(
+                        f"Attachment failed at DDL step {step_order} for {db_name}.{table_name} "
+                        f"(note: MySQL DDL commits implicitly per statement): {exc.msg or exc}"
+                    ),
+                    errno=exc.errno,
+                    sqlstate=exc.sqlstate,
+                ) from exc
+        conn.commit()
+        return len(statements)
+
+    def _handle_create_database(self, body: dict[str, Any]) -> None:
+        db_name = _validate_ident(body.get("db_name"), "database name")
+        if db_name.lower() in SYSTEM_SCHEMAS:
+            raise ValueError(f"Cannot create reserved schema '{db_name}'")
+
+        with db_mod.connection_scope() as (conn, cur):
+            cur.execute(
+                f"CREATE DATABASE IF NOT EXISTS {db_mod.quote_ident(db_name)} "
+                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+            db_mod.call_proc_dicts(cur, "temporal.sp_init_db", (db_name,))
+            conn.commit()
+            self._send_json(HTTPStatus.CREATED, {"db_name": db_name})
+
+    def _handle_create_table(self, body: dict[str, Any]) -> None:
+        db_name = _validate_ident(body.get("db_name"), "database name")
+        if db_name.lower() in SYSTEM_SCHEMAS:
+            raise ValueError(f"Cannot create tables inside reserved schema '{db_name}'")
+        table_name = _validate_ident(body.get("table_name"), "table name")
+        pk_column = _validate_ident(body.get("pk_column") or "id", "primary key column")
+        pk_type_key = re.sub(r"\s+", " ", str(body.get("pk_type") or "INT AUTO_INCREMENT").strip().upper())
+        if pk_type_key not in PK_TYPE_SQL:
+            raise ValueError(f"Unsupported primary key type '{pk_type_key}'")
+
+        raw_cols = body.get("columns")
+        if not isinstance(raw_cols, list) or not raw_cols:
+            raise ValueError("At least one non-PK column is required")
+
+        col_defs = [f"{db_mod.quote_ident(pk_column)} {PK_TYPE_SQL[pk_type_key]}"]
+        seen = {pk_column.lower()}
+        for item in raw_cols:
+            if not isinstance(item, dict):
+                raise ValueError("Each column entry must be an object")
+            cname = _validate_ident(item.get("name"), "column name")
+            if cname.lower() in seen:
+                raise ValueError(f"Duplicate column name '{cname}'")
+            seen.add(cname.lower())
+            ctype = _validate_col_type(item.get("type"))
+            nullable_sql = "NULL" if item.get("nullable", True) else "NOT NULL"
+            col_defs.append(f"{db_mod.quote_ident(cname)} {ctype} {nullable_sql}")
+        col_defs.append(f"PRIMARY KEY ({db_mod.quote_ident(pk_column)})")
+
+        auto_attach = bool(body.get("auto_attach", True))
+
+        with db_mod.connection_scope() as (conn, cur):
+            cur.execute(
+                f"CREATE DATABASE IF NOT EXISTS {db_mod.quote_ident(db_name)} "
+                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                  FROM INFORMATION_SCHEMA.TABLES
+                 WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s
+                """,
+                (db_name, table_name),
+            )
+            if cur.fetchone()[0] > 0:
+                raise ValueError(f"Table '{db_name}.{table_name}' already exists")
+
+            ddl = (
+                f"CREATE TABLE {db_mod.quote_ident(db_name)}.{db_mod.quote_ident(table_name)} "
+                f"({', '.join(col_defs)}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            )
+            cur.execute(ddl)
+            stmt_count = self._attach_table(conn, cur, db_name, table_name) if auto_attach else 0
+            if not auto_attach:
+                conn.commit()
+            self._send_json(
+                HTTPStatus.CREATED,
+                {
+                    "db_name": db_name,
+                    "table_name": table_name,
+                    "pk_column": pk_column,
+                    "attached": auto_attach,
+                    "statements_executed": stmt_count,
+                },
+            )
+
     def _handle_attach(self, body: dict[str, Any]) -> None:
         db_name = str(body.get("db_name", "")).strip()
         table_name = str(body.get("table_name", "")).strip()
@@ -436,29 +590,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
             raise ValueError("'db_name' and 'table_name' are required")
 
         with db_mod.connection_scope() as (conn, cur):
-            sets = db_mod.call_proc_dicts(cur, "temporal.sp_attach", (db_name, table_name))
-            statements = sorted((row["step_order"], row["sql_statement"]) for s in sets for row in s)
-            if not statements:
-                raise RuntimeError(f"No DDL returned by sp_attach for {db_name}.{table_name}")
-            for step_order, sql_stmt in statements:
-                try:
-                    cur.execute(sql_stmt)
-                except mysql_errors.DatabaseError as exc:
-                    raise mysql_errors.DatabaseError(
-                        msg=(
-                            f"Attachment failed at DDL step {step_order} for {db_name}.{table_name} "
-                            f"(note: MySQL DDL commits implicitly per statement): {exc.msg or exc}"
-                        ),
-                        errno=exc.errno,
-                        sqlstate=exc.sqlstate,
-                    ) from exc
-            conn.commit()
+            stmt_count = self._attach_table(conn, cur, db_name, table_name)
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "db_name": db_name,
                     "table_name": table_name,
-                    "statements_executed": len(statements),
+                    "statements_executed": stmt_count,
                 },
             )
 

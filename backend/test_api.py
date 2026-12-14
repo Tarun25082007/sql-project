@@ -476,6 +476,82 @@ class TemporalApiIntegrationTests(unittest.TestCase):
             finally:
                 self._req("POST", "/api/branches/close", {"db_name": "rx_audit_db", "branch_id": branch_id})
 
+    def test_09_create_database_and_table(self) -> None:
+        # Reject reserved schemas, bad identifiers, and unsafe column types
+        code, _, _ = self._req("POST", "/api/databases", {"db_name": "mysql"})
+        self.assertEqual(code, 400)
+        code, _, _ = self._req("POST", "/api/databases", {"db_name": "bad;name"})
+        self.assertEqual(code, 400)
+        code, _, _ = self._req(
+            "POST",
+            "/api/tables",
+            {
+                "db_name": "demo_inventory_db",
+                "table_name": "ut_bad_col",
+                "pk_column": "id",
+                "columns": [{"name": "a", "type": "VARCHAR(10); DROP TABLE items"}],
+            },
+        )
+        self.assertEqual(code, 400)
+
+        temp_db = f"ut_db_{int(time.time() * 1000)}"
+        temp_tbl = f"ut_tbl_{int(time.time() * 1000)}"
+        try:
+            code, db_res, _ = self._req("POST", "/api/databases", {"db_name": temp_db})
+            self.assertEqual(code, 201, db_res)
+
+            code, dbs, _ = self._req("GET", "/api/databases")
+            self.assertEqual(code, 200)
+            self.assertIn(temp_db, dbs.get("schemas", []))
+
+            code, tbl_res, _ = self._req(
+                "POST",
+                "/api/tables",
+                {
+                    "db_name": "demo_inventory_db",
+                    "table_name": temp_tbl,
+                    "pk_column": "student_id",
+                    "pk_type": "INT AUTO_INCREMENT",
+                    "auto_attach": True,
+                    "columns": [
+                        {"name": "student_name", "type": "VARCHAR(100)", "nullable": False},
+                        {"name": "gpa", "type": "DECIMAL(4,2)", "nullable": True},
+                    ],
+                },
+            )
+            self.assertEqual(code, 201, tbl_res)
+            self.assertTrue(tbl_res["attached"])
+
+            code, ins, _ = self._req(
+                "POST",
+                "/api/rows",
+                {
+                    "db_name": "demo_inventory_db",
+                    "table_name": temp_tbl,
+                    "branch_id": "main",
+                    "actor": "ut_creator",
+                    "data": {"student_name": "Asha", "gpa": "3.85"},
+                },
+            )
+            self.assertEqual(code, 201, ins)
+
+            code, tt, _ = self._req(
+                "GET",
+                f"/api/time-travel?db=demo_inventory_db&table={temp_tbl}&branch=main",
+            )
+            self.assertEqual(code, 200, tt)
+            self.assertEqual(len(tt["rows"]), 1)
+            self.assertEqual(tt["rows"][0]["student_name"], "Asha")
+        finally:
+            with db_mod.connection_scope() as (conn, cur):
+                cur.execute(f"DROP DATABASE IF EXISTS {db_mod.quote_ident(temp_db)}")
+                cur.execute(f"DROP TABLE IF EXISTS demo_inventory_db.{db_mod.quote_ident(temp_tbl)}")
+                cur.execute(
+                    "DELETE FROM temporal.tables_reg WHERE db_name = 'demo_inventory_db' AND table_name = %s",
+                    (temp_tbl,),
+                )
+                conn.commit()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

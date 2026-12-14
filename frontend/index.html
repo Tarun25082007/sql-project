@@ -72,6 +72,7 @@
 
         <div class="selector-actions">
           <button type="button" id="btn-refresh-all" class="btn btn-secondary">Refresh</button>
+          <button type="button" id="btn-open-create" class="btn btn-secondary">+ New DB / Table</button>
           <button type="button" id="btn-open-attach" class="btn btn-primary">Attach Table</button>
         </div>
       </form>
@@ -333,6 +334,95 @@
       <div class="dialog-footer">
         <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
         <button type="submit" value="confirm" class="btn btn-danger">Delete Row</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Create Database / Table -->
+  <dialog id="create-dialog" class="dialog-wide" aria-labelledby="create-dialog-title" closedby="any">
+    <div class="dialog-header">
+      <h2 id="create-dialog-title">Create Database &amp; Table</h2>
+      <button type="button" id="create-dialog-close" class="btn-icon" aria-label="Close create dialog">&times;</button>
+    </div>
+    <form id="create-dialog-form" class="dialog-body" novalidate>
+      <p class="muted">Create a new MySQL database (or use an existing one), define a table with a single primary key, and optionally attach <code>temporal</code> triggers immediately.</p>
+
+      <div class="two-col-grid">
+        <div class="field">
+          <label for="create-db-name">Database Name <span aria-hidden="true">*</span></label>
+          <input
+            type="text"
+            id="create-db-name"
+            name="db_name"
+            list="existing-schemas"
+            placeholder="e.g. college_db"
+            required
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          >
+          <datalist id="existing-schemas"></datalist>
+          <span class="hint">Pick an existing database or type a new name.</span>
+        </div>
+
+        <div class="field">
+          <label for="create-table-name">Table Name (leave blank for DB only)</label>
+          <input
+            type="text"
+            id="create-table-name"
+            name="table_name"
+            placeholder="e.g. students"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          >
+        </div>
+      </div>
+
+      <div class="two-col-grid" id="create-pk-section">
+        <div class="field">
+          <label for="create-pk-col">Primary Key Column</label>
+          <input
+            type="text"
+            id="create-pk-col"
+            name="pk_column"
+            value="id"
+            placeholder="e.g. student_id"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+          >
+        </div>
+
+        <div class="field">
+          <label for="create-pk-type">Primary Key Type</label>
+          <select id="create-pk-type" name="pk_type">
+            <option value="INT AUTO_INCREMENT" selected>INT AUTO_INCREMENT</option>
+            <option value="BIGINT AUTO_INCREMENT">BIGINT AUTO_INCREMENT</option>
+            <option value="INT">INT (manual)</option>
+            <option value="VARCHAR(64)">VARCHAR(64) (manual)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field" id="create-cols-section">
+        <div class="col-builder-head">
+          <label>Columns</label>
+          <button type="button" id="btn-add-col" class="btn btn-secondary btn-sm">+ Add Column</button>
+        </div>
+        <div id="create-cols-list" class="col-builder-list"></div>
+      </div>
+
+      <label class="inline-check" id="create-attach-wrap">
+        <input type="checkbox" id="create-auto-attach" name="auto_attach" checked>
+        <span>Attach <code>temporal</code> audit triggers immediately</span>
+      </label>
+
+      <p id="create-dialog-error" class="field-error" role="alert" hidden></p>
+      <div class="dialog-footer">
+        <button type="button" id="create-dialog-cancel" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="btn-create-db-only" class="btn btn-secondary">Create DB Only</button>
+        <button type="submit" id="create-dialog-submit" class="btn btn-primary">Create Table</button>
       </div>
     </form>
   </dialog>

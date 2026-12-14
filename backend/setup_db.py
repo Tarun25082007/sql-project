@@ -57,6 +57,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Initialize temporal, seed showcase DBs, and optionally run SQL QA.")
     parser.add_argument("--fresh", action="store_true", help="Drop and rebuild temporal, rx_audit_db, demo_inventory_db, qa_temporal_db.")
     parser.add_argument("--with-qa", action="store_true", help="Also execute test_suite.sql after seeding.")
+    parser.add_argument(
+        "--clean-start",
+        action="store_true",
+        help="Ensure temporal and seeded showcase DBs exist without qa_temporal_db (rebuilds cleanly if needed).",
+    )
     args = parser.parse_args()
 
     db_mod.load_dotenv()
@@ -75,7 +80,18 @@ def main() -> int:
             print(f"[ERROR] {exc}", file=sys.stderr)
             return 1
 
-        if args.fresh:
+        do_fresh = args.fresh
+        if args.clean_start and not args.fresh:
+            cur.execute(
+                "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME IN ('temporal', 'qa_temporal_db')"
+            )
+            present = {row[0] for row in cur.fetchall()}
+            if "temporal" in present and "qa_temporal_db" not in present:
+                print("[SETUP] Clean databases already initialized.")
+                return 0
+            do_fresh = True
+
+        if do_fresh:
             for d in ("temporal", "rx_audit_db", "demo_inventory_db", "qa_temporal_db"):
                 cur.execute(f"DROP DATABASE IF EXISTS `{d}`")
             print("[SETUP] Dropped existing showcase/engine databases.")
