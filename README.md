@@ -65,7 +65,7 @@ pip install -r backend/requirements.txt
 ```
 
 #### 2. Initialize Databases, Seed Data & Run SQL QA
-Ensure all SQL scripts (`01_schema.sql` through `06_seed.sql`, plus `test_suite.sql` for `--with-qa`) are present in the repository root before running setup.
+Ensure all SQL scripts (`01_schema.sql` through `06_seed.sql`, plus `test_suite.sql` for `--with-qa`) are merged from teammate branches into the repository root before running setup or integration tests.
 ```bash
 python backend/setup_db.py --fresh --with-qa
 ```
@@ -82,7 +82,7 @@ python backend/app.py
 ```
 Open `http://127.0.0.1:8000` in your browser (override bind address with `API_HOST` / `API_PORT` in `.env`).
 
-> **Localhost Security:** Mutating endpoints (`POST`/`PUT`/`DELETE`) enforce `Content-Type: application/json` (`415` otherwise) and reject cross-origin `Origin` headers (`403`), while static and API responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a strict self-only `Content-Security-Policy` on HTML.
+> **Localhost Security & Caching:** Mutating endpoints (`POST`/`PUT`/`DELETE`) enforce `Content-Type: application/json` (`415` otherwise) and reject cross-origin `Origin` headers (`403`, with default-port normalization and strict `Host` validation). `HEAD` is supported on static assets and `/api/health` (`405` on other `/api/*` endpoints). Static assets return `Cache-Control: no-cache`, and all responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a strict self-only `Content-Security-Policy` on HTML.
 
 #### 4. Attach Triggers to Any New Table (Zero Schema Changes)
 ```bash
@@ -97,7 +97,7 @@ python attach_table.py <db_name> <table_name>
 4. **Audit Verifier:** Inspect the append-only `ledger` and run row-by-row SHA-256 chain verification (`sp_verify`).
 
 ## 9. Verification & Tests
-* **API Integration & Security Suite (9 tests, `test_01`–`test_09`):**
+* **API Integration & Security Suite (10 tests, `test_01`–`test_10`):**
   ```bash
   python backend/test_api.py
   ```

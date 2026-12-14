@@ -18,6 +18,8 @@
 
   let requestEpoch = 0;
   let activeViewController = null;
+  let ttController = null;
+  let timelineController = null;
 
   const els = {
     healthPill: document.getElementById("health-pill"),
@@ -334,11 +336,13 @@
       els.branchCapNote.textContent = farhanReady
         ? `Branching & merge SPs active (${caps.branch_create}, ${caps.branch_diff}, ${caps.branch_merge}).`
         : "Core temporal SPs active (01–03). Create/Diff/Merge procedures activate automatically once 04_branches.sql and 05_merge.sql are loaded.";
+      return true;
     } catch (err) {
       if (isAbortError(err)) throw err;
       els.healthPill.dataset.state = "err";
       els.healthPill.textContent = "Database disconnected";
       announce(`Health check failed: ${err.message}`, "error");
+      return false;
     }
   }
 
@@ -571,7 +575,9 @@
       timelineBtn.textContent = "History";
       timelineBtn.setAttribute("aria-label", `View valid-time history for ${pkCol} ${pkVal}`);
       timelineBtn.addEventListener("click", () => {
-        openTimelineModal(pkVal).catch((err) => announce(err.message, "error"));
+        openTimelineModal(pkVal).catch((err) => {
+          if (!isAbortError(err)) announce(err.message, "error");
+        });
       });
       wrap.appendChild(timelineBtn);
 
@@ -597,6 +603,12 @@
       tr.appendChild(actionTd);
       tbody.appendChild(tr);
     }
+  }
+
+  function runStandaloneTimeTravel(tsValue) {
+    if (ttController) ttController.abort();
+    ttController = new AbortController();
+    return runTimeTravel(tsValue, ttController.signal, requestEpoch);
   }
 
   async function runTimeTravel(tsValue, signal = undefined, epoch = requestEpoch) {
@@ -687,7 +699,7 @@
       btn.textContent = ts;
       btn.addEventListener("click", () => {
         els.ttTimestamp.value = ts;
-        runTimeTravel(ts).catch((err) => {
+        runStandaloneTimeTravel(ts).catch((err) => {
           if (!isAbortError(err)) announce(err.message, "error");
         });
       });
@@ -936,9 +948,13 @@
   }
 
   async function openTimelineModal(pkVal) {
+    if (timelineController) timelineController.abort();
+    timelineController = new AbortController();
+    const { signal } = timelineController;
     els.timelineSubtitle.textContent = `${state.dbName}.${state.tableName} • ${state.schema.pk_column}=${pkVal} • branch=${state.branchId}`;
     const data = await api(
-      `/api/timeline?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&pk=${encodeURIComponent(pkVal)}&branch=${encodeURIComponent(state.branchId)}`
+      `/api/timeline?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&pk=${encodeURIComponent(pkVal)}&branch=${encodeURIComponent(state.branchId)}`,
+      { signal }
     );
     const tbody = els.timelineTable.querySelector("tbody");
     tbody.innerHTML = "";
@@ -964,8 +980,8 @@
   async function refreshAll() {
     const { epoch, signal } = startViewEpoch();
     clearBanner();
-    await loadHealth(signal);
-    if (epoch !== requestEpoch) return;
+    const healthy = await loadHealth(signal);
+    if (!healthy || epoch !== requestEpoch) return;
     await loadDatabases(signal);
     if (epoch !== requestEpoch) return;
 
@@ -999,11 +1015,18 @@
     ev.preventDefault();
   });
 
+  function resetDiffPlaceholder() {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "Select source and target branches to inspect diff or execute a 3-way merge.";
+    els.diffOutput.replaceChildren(p);
+  }
+
   els.selectDb.addEventListener("change", async () => {
     state.dbName = els.selectDb.value;
     state.branchId = "main";
     els.ttTimestamp.value = "";
-    els.diffOutput.replaceChildren();
+    resetDiffPlaceholder();
     populateTableSelect();
     try {
       await refreshAll();
@@ -1088,7 +1111,7 @@
           }
         }
       } else if (inp.type === "number" && inp.value !== "") {
-        if (["decimal", "numeric"].includes(inp.dataset.dataType)) {
+        if (["decimal", "numeric", "bigint"].includes(inp.dataset.dataType)) {
           rowData[inp.name] = inp.value;
         } else {
           const num = Number(inp.value);
@@ -1166,14 +1189,14 @@
 
   els.ttForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    runTimeTravel(els.ttTimestamp.value.trim()).catch((err) => {
+    runStandaloneTimeTravel(els.ttTimestamp.value.trim()).catch((err) => {
       if (!isAbortError(err)) announce(err.message, "error");
     });
   });
 
   els.btnTtNow.addEventListener("click", () => {
     els.ttTimestamp.value = "";
-    runTimeTravel("").catch((err) => {
+    runStandaloneTimeTravel("").catch((err) => {
       if (!isAbortError(err)) announce(err.message, "error");
     });
   });
@@ -1199,6 +1222,15 @@
     "JSON",
   ];
 
+  function syncCreateColRemoveButtons() {
+    const rows = els.createColsList.querySelectorAll(".col-builder-row");
+    const onlyOne = rows.length <= 1;
+    for (const r of rows) {
+      const btn = r.querySelector(".col-remove-btn");
+      if (btn) btn.disabled = onlyOne;
+    }
+  }
+
   function addCreateColumnRow(name = "", type = "VARCHAR(120)", nullable = false) {
     const row = document.createElement("div");
     row.className = "col-builder-row";
@@ -1210,9 +1242,11 @@
     nameInput.value = name;
     nameInput.autocomplete = "off";
     nameInput.spellcheck = false;
+    nameInput.setAttribute("aria-label", "Column name");
 
     const typeSelect = document.createElement("select");
     typeSelect.className = "col-type-select";
+    typeSelect.setAttribute("aria-label", "Column data type");
     for (const t of CREATE_COL_TYPES) {
       const opt = document.createElement("option");
       opt.value = t;
@@ -1227,6 +1261,7 @@
     nullCb.type = "checkbox";
     nullCb.className = "col-null-check";
     nullCb.checked = nullable;
+    nullCb.setAttribute("aria-label", "Allow NULL");
     const nullSpan = document.createElement("span");
     nullSpan.textContent = "Null";
     nullLabel.appendChild(nullCb);
@@ -1234,11 +1269,13 @@
 
     const rmBtn = document.createElement("button");
     rmBtn.type = "button";
-    rmBtn.className = "btn btn-danger btn-sm";
+    rmBtn.className = "btn btn-danger btn-sm col-remove-btn";
     rmBtn.textContent = "Remove";
+    rmBtn.setAttribute("aria-label", "Remove column");
     rmBtn.addEventListener("click", () => {
       if (els.createColsList.children.length > 1) {
         row.remove();
+        syncCreateColRemoveButtons();
       }
     });
 
@@ -1247,6 +1284,7 @@
     row.appendChild(nullLabel);
     row.appendChild(rmBtn);
     els.createColsList.appendChild(row);
+    syncCreateColRemoveButtons();
   }
 
   function resetCreateDialog() {
@@ -1368,6 +1406,9 @@
 
   // Attach Table Modal
   els.btnOpenAttach.addEventListener("click", () => {
+    els.attachCandidate.value = "";
+    els.attachCustomDb.value = "";
+    els.attachCustomTable.value = "";
     els.attachDialogError.hidden = true;
     els.attachDialog.showModal();
   });
@@ -1518,6 +1559,15 @@
   });
 
   els.btnRunDiff.addEventListener("click", () => {
+    const srcBranch = els.diffSource.value;
+    const tgtBranch = els.diffTarget.value;
+    if (!srcBranch || srcBranch === tgtBranch) {
+      const p = document.createElement("p");
+      p.className = "field-error";
+      p.textContent = "Select two different branches to compare.";
+      els.diffOutput.replaceChildren(p);
+      return;
+    }
     withBusy(els.btnRunDiff, async () => {
       try {
         const res = await api(
@@ -1575,6 +1625,13 @@
   els.btnRunMerge.addEventListener("click", () => {
     const srcBranch = els.diffSource.value;
     const tgtBranch = els.diffTarget.value;
+    if (!srcBranch || srcBranch === tgtBranch) {
+      const p = document.createElement("p");
+      p.className = "field-error";
+      p.textContent = "Select two different branches to merge.";
+      els.diffOutput.replaceChildren(p);
+      return;
+    }
     withBusy(els.btnRunMerge, async () => {
       try {
         const res = await api("/api/merge", {

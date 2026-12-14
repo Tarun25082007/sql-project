@@ -277,7 +277,8 @@ h2, h3, h4, h5 {
   flex: 1 1 320px;
 }
 
-label {
+label,
+.field-label {
   font-weight: 600;
   font-size: 0.9rem;
 }
@@ -373,6 +374,10 @@ textarea[aria-invalid="true"] {
   color: #ffffff;
 }
 
+.btn-danger:hover:not(:disabled) {
+  background: #8f1d17;
+}
+
 .btn-sm {
   min-block-size: 36px;
   padding: 0.3rem 0.6rem;
@@ -388,6 +393,12 @@ textarea[aria-invalid="true"] {
   min-block-size: 40px;
   font-size: 1.25rem;
   cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out;
+}
+
+.btn-icon:hover:not(:disabled) {
+  background: var(--surface-alt);
+  border-color: var(--border-strong);
 }
 
 /* Tabs */
@@ -882,5 +893,13 @@ dialog::backdrop {
 @media (max-width: 600px) {
   .col-builder-row {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .btn-icon,
+  .chip-btn {
+    transition: none;
   }
 }

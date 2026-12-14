@@ -53,6 +53,27 @@ def verify_prerequisites(cur, root_dir: Path, with_qa: bool) -> None:
         raise FileNotFoundError("Missing test_suite.sql in repository root (required when --with-qa is set).")
 
 
+def is_clean_showcase_ready(cur) -> bool:
+    """Return True when temporal and showcase DBs exist, qa_temporal_db is absent, and tables_reg is populated."""
+    cur.execute(
+        """
+        SELECT SCHEMA_NAME
+          FROM INFORMATION_SCHEMA.SCHEMATA
+         WHERE SCHEMA_NAME IN ('temporal', 'rx_audit_db', 'demo_inventory_db', 'qa_temporal_db')
+        """
+    )
+    present = {row[0] for row in cur.fetchall()}
+    required = {"temporal", "rx_audit_db", "demo_inventory_db"}
+    if not required.issubset(present) or "qa_temporal_db" in present:
+        return False
+    try:
+        cur.execute("SELECT COUNT(*) FROM temporal.tables_reg")
+        row = cur.fetchone()
+        return bool(row and int(row[0]) >= 1)
+    except Exception:
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Initialize temporal, seed showcase DBs, and optionally run SQL QA.")
     parser.add_argument("--fresh", action="store_true", help="Drop and rebuild temporal, rx_audit_db, demo_inventory_db, qa_temporal_db.")
@@ -67,7 +88,7 @@ def main() -> int:
     db_mod.load_dotenv()
     conn = mysql.connector.connect(
         host=os.environ.get("DB_HOST", "localhost"),
-        port=int(os.environ.get("DB_PORT", "3306")),
+        port=db_mod._parse_int_env("DB_PORT", 3306),
         user=os.environ.get("DB_USER", "root"),
         password=os.environ.get("DB_PASSWORD", ""),
         autocommit=True,
@@ -82,11 +103,7 @@ def main() -> int:
 
         do_fresh = args.fresh
         if args.clean_start and not args.fresh:
-            cur.execute(
-                "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME IN ('temporal', 'qa_temporal_db')"
-            )
-            present = {row[0] for row in cur.fetchall()}
-            if "temporal" in present and "qa_temporal_db" not in present:
+            if is_clean_showcase_ready(cur):
                 print("[SETUP] Clean databases already initialized.")
                 return 0
             do_fresh = True

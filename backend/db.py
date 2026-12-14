@@ -35,6 +35,17 @@ def load_dotenv(env_path: Path | None = None) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
+def _parse_int_env(name: str, default: int) -> int:
+    """Parse an integer environment variable, falling back to default if unset or blank."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
+
+
 def get_pool() -> pooling.MySQLConnectionPool:
     """Return a thread-safe lazy singleton MySQL connection pool."""
     global _POOL
@@ -43,22 +54,26 @@ def get_pool() -> pooling.MySQLConnectionPool:
     with _POOL_LOCK:
         if _POOL is None:
             load_dotenv()
-            try:
-                raw_size = int(os.environ.get("DB_POOL_SIZE", "16"))
-            except ValueError:
-                raw_size = 16
+            raw_size = _parse_int_env("DB_POOL_SIZE", 16)
             pool_size = min(max(raw_size, 2), 32)
             _POOL = pooling.MySQLConnectionPool(
                 pool_name="temporal_pool",
                 pool_size=pool_size,
                 host=os.environ.get("DB_HOST", "localhost"),
-                port=int(os.environ.get("DB_PORT", "3306")),
+                port=_parse_int_env("DB_PORT", 3306),
                 user=os.environ.get("DB_USER", "root"),
                 password=os.environ.get("DB_PASSWORD", ""),
                 database="temporal",
                 autocommit=False,
             )
     return _POOL
+
+
+def reset_pool() -> None:
+    """Clear the cached connection pool so subsequent calls reinitialize it."""
+    global _POOL
+    with _POOL_LOCK:
+        _POOL = None
 
 
 def get_connection():
@@ -95,52 +110,79 @@ def connection_scope() -> Iterator[tuple[Any, Any]]:
             conn.close()
 
 
-def _strip_sql_line_comment(
+def _strip_sql_comments(
     line: str,
     in_single: bool,
     in_double: bool,
     in_backtick: bool,
-) -> tuple[str, bool, bool, bool]:
-    """Strip `--` comments outside quoted SQL literals/identifiers, tracking quote state."""
+    in_block_comment: bool,
+) -> tuple[str, bool, bool, bool, bool]:
+    """Strip `--` and `/* ... */` comments outside quoted SQL literals/identifiers."""
     i = 0
     n = len(line)
+    out: list[str] = []
     while i < n:
         ch = line[i]
+        if in_block_comment:
+            if ch == "*" and i + 1 < n and line[i + 1] == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
         if in_single:
+            out.append(ch)
             if ch == "\\" and i + 1 < n:
+                out.append(line[i + 1])
                 i += 2
                 continue
             if ch == "'":
                 if i + 1 < n and line[i + 1] == "'":
+                    out.append("'")
                     i += 2
                     continue
                 in_single = False
         elif in_double:
+            out.append(ch)
             if ch == "\\" and i + 1 < n:
+                out.append(line[i + 1])
                 i += 2
                 continue
             if ch == '"':
                 if i + 1 < n and line[i + 1] == '"':
+                    out.append('"')
                     i += 2
                     continue
                 in_double = False
         elif in_backtick:
+            out.append(ch)
             if ch == "`":
                 if i + 1 < n and line[i + 1] == "`":
+                    out.append("`")
                     i += 2
                     continue
                 in_backtick = False
         else:
             if ch == "'":
                 in_single = True
+                out.append(ch)
             elif ch == '"':
                 in_double = True
+                out.append(ch)
             elif ch == "`":
                 in_backtick = True
+                out.append(ch)
+            elif ch == "/" and i + 1 < n and line[i + 1] == "*":
+                in_block_comment = True
+                out.append(" ")
+                i += 2
+                continue
             elif ch == "-" and i + 1 < n and line[i + 1] == "-" and (i + 2 == n or line[i + 2].isspace()):
-                return line[:i].rstrip(), in_single, in_double, in_backtick
+                return "".join(out).rstrip(), in_single, in_double, in_backtick, in_block_comment
+            else:
+                out.append(ch)
         i += 1
-    return line, in_single, in_double, in_backtick
+    return "".join(out), in_single, in_double, in_backtick, in_block_comment
 
 
 def _exec_statement(cursor, stmt: str, sql_path: Path, start_line: int, results: list[list[tuple]]) -> None:
@@ -165,18 +207,19 @@ def execute_sql_script(cursor, sql_path: Path) -> list[list[tuple]]:
     in_single = False
     in_double = False
     in_backtick = False
+    in_block_comment = False
 
     for line_no, raw_line in enumerate(sql_path.read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw_line.strip()
-        if not (in_single or in_double or in_backtick):
+        if not (in_single or in_double or in_backtick or in_block_comment):
             if not stripped or stripped.startswith("--"):
                 continue
             if stripped.upper().startswith("DELIMITER "):
                 delimiter = stripped.split(None, 1)[1].strip()
                 continue
 
-        cleaned_line, in_single, in_double, in_backtick = _strip_sql_line_comment(
-            raw_line, in_single, in_double, in_backtick
+        cleaned_line, in_single, in_double, in_backtick, in_block_comment = _strip_sql_comments(
+            raw_line, in_single, in_double, in_backtick, in_block_comment
         )
         if not cleaned_line.strip() and not buffer:
             continue
@@ -185,7 +228,7 @@ def execute_sql_script(cursor, sql_path: Path) -> list[list[tuple]]:
             stmt_start_line = line_no
         buffer.append(cleaned_line)
         joined = "\n".join(buffer)
-        if not (in_single or in_double or in_backtick) and joined.rstrip().endswith(delimiter):
+        if not (in_single or in_double or in_backtick or in_block_comment) and joined.rstrip().endswith(delimiter):
             stmt = joined.rstrip()[: -len(delimiter)].strip()
             buffer.clear()
             if stmt:
@@ -215,18 +258,20 @@ def serialize_value(val: Any) -> Any:
     return val
 
 
-def serialize_row(columns: list[str], row: tuple[Any, ...]) -> dict[str, Any]:
+def serialize_row(
+    columns: list[str],
+    row: tuple[Any, ...],
+    json_columns: frozenset[str] | set[str] | None = None,
+) -> dict[str, Any]:
     """Convert a cursor row tuple into a JSON-friendly dict."""
     record: dict[str, Any] = {}
+    is_json_col = json_columns or frozenset()
     for col, val in zip(columns, row):
         if isinstance(val, (bytes, bytearray)):
             val = val.decode("utf-8", errors="replace")
-        if isinstance(val, str):
+        if isinstance(val, str) and (col in _JSON_COLS or col in is_json_col):
             trimmed = val.strip()
-            looks_like_json = (trimmed.startswith("{") and trimmed.endswith("}")) or (
-                trimmed.startswith("[") and trimmed.endswith("]")
-            )
-            if col in _JSON_COLS or looks_like_json:
+            if trimmed:
                 try:
                     record[col] = json.loads(trimmed)
                     continue
@@ -236,7 +281,12 @@ def serialize_row(columns: list[str], row: tuple[Any, ...]) -> dict[str, Any]:
     return record
 
 
-def call_proc_dicts(cursor, proc_name: str, args: tuple[Any, ...]) -> list[list[dict[str, Any]]]:
+def call_proc_dicts(
+    cursor,
+    proc_name: str,
+    args: tuple[Any, ...],
+    json_columns: frozenset[str] | set[str] | None = None,
+) -> list[list[dict[str, Any]]]:
     """Execute a stored procedure and return each result set as a list of dicts."""
     cursor.callproc(proc_name, args)
     sets: list[list[dict[str, Any]]] = []
@@ -244,7 +294,7 @@ def call_proc_dicts(cursor, proc_name: str, args: tuple[Any, ...]) -> list[list[
         warnings.simplefilter("ignore", DeprecationWarning)
         for result in cursor.stored_results():
             cols = list(result.column_names)
-            rows = [serialize_row(cols, r) for r in result.fetchall()]
+            rows = [serialize_row(cols, r, json_columns=json_columns) for r in result.fetchall()]
             sets.append(rows)
     return sets
 

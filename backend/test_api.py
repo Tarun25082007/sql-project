@@ -363,11 +363,10 @@ class TemporalApiIntegrationTests(unittest.TestCase):
 
     def test_08_session_variable_isolation_and_branch_404(self) -> None:
         # 1. Verify pooled @actor does not bleed across HTTP requests
-        orig_pool = db_mod._POOL
         orig_size = os.environ.get("DB_POOL_SIZE")
         created_pks: list[int] = []
         try:
-            db_mod._POOL = None
+            db_mod.reset_pool()
             os.environ["DB_POOL_SIZE"] = "2"
             leak_actor = "ut_leak_probe_actor"
             for i in range(2):
@@ -430,11 +429,11 @@ class TemporalApiIntegrationTests(unittest.TestCase):
                         "pk_value": pk,
                     },
                 )
-            db_mod._POOL = orig_pool
             if orig_size is None:
                 os.environ.pop("DB_POOL_SIZE", None)
             else:
                 os.environ["DB_POOL_SIZE"] = orig_size
+            db_mod.reset_pool()
 
         # 2. Verify updating/deleting nonexistent PK on an active branch returns 404
         _, health, _ = self._req("GET", "/api/health")
@@ -551,6 +550,81 @@ class TemporalApiIntegrationTests(unittest.TestCase):
                     (temp_tbl,),
                 )
                 conn.commit()
+
+    def test_10_regression_edge_cases(self) -> None:
+        # 1. HEAD / and HEAD /api/health return 200 with security headers and empty body
+        for head_path in ("/", "/api/health"):
+            code, body, hdrs = self._req("HEAD", head_path)
+            self.assertEqual(code, 200, head_path)
+            self.assertEqual(body, "", head_path)
+            self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+            self.assertEqual(hdrs.get("x-frame-options"), "DENY")
+        code, body, _ = self._req("HEAD", "/api/databases")
+        self.assertEqual(code, 405)
+        self.assertEqual(body, "")
+
+        # 2. Static assets include Cache-Control: no-cache
+        code, _, hdrs = self._req("GET", "/app.js")
+        self.assertEqual(code, 200)
+        self.assertEqual(hdrs.get("cache-control"), "no-cache")
+
+        # 3. Plain-text strings resembling JSON stay strings unless column is JSON
+        row_dict = db_mod.serialize_row(
+            ["note", "payload"],
+            ("[1, 2]", '{"ok": true}'),
+            json_columns={"payload"},
+        )
+        self.assertEqual(row_dict["note"], "[1, 2]")
+        self.assertIsInstance(row_dict["note"], str)
+        self.assertEqual(row_dict["payload"], {"ok": True})
+
+        # 4. Reject bool/non-positive conflict_id and blank pk_value
+        for bad_cid in (True, 0, -1):
+            code, _, _ = self._req(
+                "POST",
+                "/api/conflicts/resolve",
+                {"conflict_id": bad_cid, "resolution_choice": "SOURCE", "actor": "ut"},
+            )
+            self.assertEqual(code, 400, repr(bad_cid))
+
+        code, _, _ = self._req(
+            "PUT",
+            "/api/rows",
+            {"db_name": "rx_audit_db", "table_name": "prescriptions", "pk_value": "", "data": {"dosage": "5mg"}},
+        )
+        self.assertEqual(code, 400)
+        code, _, _ = self._req(
+            "DELETE",
+            "/api/rows",
+            {"db_name": "rx_audit_db", "table_name": "prescriptions", "pk_value": "   "},
+        )
+        self.assertEqual(code, 400)
+
+        # 5. Origin/Host default-port normalization & malformed Host rejection
+        code, _, _ = self._req(
+            "POST",
+            "/api/rows",
+            body={"db_name": "rx_audit_db"},
+            extra_headers={"Origin": "http://127.0.0.1:80", "Host": "localhost"},
+        )
+        self.assertEqual(code, 400)
+        code, _, _ = self._req(
+            "POST",
+            "/api/rows",
+            body={"db_name": "rx_audit_db"},
+            extra_headers={"Origin": "http://127.0.0.1:8000", "Host": "user@127.0.0.1:8000/x"},
+        )
+        self.assertEqual(code, 403)
+
+        # 6. Branch PK lock name <= 64 chars & BIGINT precision preservation
+        lock_name = api_app._branch_pk_lock_name("demo_inventory_db", "a" * 64)
+        self.assertLessEqual(len(lock_name), 64)
+        coerced_big = api_app.TemporalHandler._coerce_value(
+            {"name": "big_id", "data_type": "bigint", "nullable": False},
+            "9007199254740993",
+        )
+        self.assertEqual(coerced_big, 9007199254740993)
+        self.assertIn("9007199254740993", api_app._dumps_json_exact({"big_id": coerced_big}))
 
 
 if __name__ == "__main__":

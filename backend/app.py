@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import os
@@ -140,10 +141,31 @@ def _bind_proc_args(
     return tuple(bound)
 
 
+def _default_port(scheme: str) -> int:
+    return 443 if scheme == "https" else 80
+
+
+def _branch_pk_lock_name(db_name: str, table_name: str) -> str:
+    """Return a deterministic <=64-char MySQL GET_LOCK name for branch PK allocation."""
+    digest = hashlib.sha256(f"{db_name}\0{table_name}".encode("utf-8")).hexdigest()[:48]
+    return f"te_pk:{digest}"
+
+
+class TemporalHTTPServer(ThreadingHTTPServer):
+    """Threaded HTTP server with daemon worker threads for clean Ctrl+C shutdown."""
+
+    daemon_threads = True
+
+
 class TemporalHandler(BaseHTTPRequestHandler):
     """REST JSON API + static asset handler."""
 
     server_version = "TemporalEngineAPI/1.0"
+
+    def setup(self) -> None:
+        super().setup()
+        if self.request is not None:
+            self.request.settimeout(30.0)
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write(f"[API] {self.address_string()} - {format % args}\n")
@@ -160,7 +182,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 "base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
             )
 
-    def _send_json(self, status: int, payload: Any) -> None:
+    def _send_json(self, status: int, payload: Any, head_only: bool = False) -> None:
         body = json.dumps(payload, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -168,7 +190,8 @@ class TemporalHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self._send_security_headers(is_html=False)
         self.end_headers()
-        self.wfile.write(body)
+        if not head_only:
+            self.wfile.write(body)
 
     def _handle_exception(self, exc: Exception) -> None:
         if isinstance(exc, UnsupportedMediaTypeError):
@@ -209,14 +232,21 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
             req_host = (self.headers.get("Host") or "").strip().lower()
             if req_host:
+                if any(ch.isspace() for ch in req_host) or any(ch in req_host for ch in ("@", "/", "?")):
+                    raise PermissionError("Invalid Host header")
                 parsed_req = urlparse(f"http://{req_host}")
                 req_hostname = (parsed_req.hostname or "").lower()
-                req_port = parsed_req.port
-                same_netloc = origin_netloc == req_host
+                if not req_hostname:
+                    raise PermissionError("Invalid Host header")
+                eff_origin_port = origin_port if origin_port is not None else _default_port(origin_scheme)
+                eff_req_port = parsed_req.port if parsed_req.port is not None else _default_port("http")
+                same_netloc = origin_netloc == req_host or (
+                    origin_host == req_hostname and eff_origin_port == eff_req_port
+                )
                 same_loopback = (
                     origin_host in LOOPBACK_HOSTS
                     and req_hostname in LOOPBACK_HOSTS
-                    and origin_port == req_port
+                    and eff_origin_port == eff_req_port
                 )
                 if not (same_netloc or same_loopback):
                     raise PermissionError("Cross-origin mutation request rejected")
@@ -253,10 +283,11 @@ class TemporalHandler(BaseHTTPRequestHandler):
             raise ValueError("JSON request body must be an object")
         return data
 
-    def _serve_static(self, rel_path: str) -> None:
+    def _serve_static(self, rel_path: str, head_only: bool = False) -> None:
         if rel_path == "/favicon.ico" and not (FRONTEND_DIR / "favicon.ico").is_file():
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-cache")
             self._send_security_headers(is_html=False)
             self.end_headers()
             return
@@ -265,7 +296,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
         clean = unquote(rel_path).lstrip("/") or "index.html"
         target = (base_dir / clean).resolve()
         if not target.is_relative_to(base_dir) or not target.is_file():
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Static asset not found"})
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Static asset not found"}, head_only=head_only)
             return
 
         mime, _ = mimetypes.guess_type(str(target))
@@ -282,9 +313,28 @@ class TemporalHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
         self._send_security_headers(is_html=(mime_type == "text/html"))
         self.end_headers()
-        self.wfile.write(data)
+        if not head_only:
+            self.wfile.write(data)
+
+    def do_HEAD(self) -> None:
+        try:
+            path = urlparse(self.path).path
+            if not path.startswith("/api/"):
+                self._serve_static(path, head_only=True)
+                return
+            if path == "/api/health":
+                self._handle_health(head_only=True)
+            else:
+                self._send_json(
+                    HTTPStatus.METHOD_NOT_ALLOWED,
+                    {"error": f"HEAD not supported on {path}"},
+                    head_only=True,
+                )
+        except Exception as exc:
+            self._handle_exception(exc)
 
     def do_GET(self) -> None:
         try:
@@ -366,7 +416,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
     # Handlers
     # ------------------------------------------------------------------
-    def _handle_health(self) -> None:
+    def _handle_health(self, head_only: bool = False) -> None:
         with db_mod.connection_scope() as (_conn, cur):
             cur.execute("SELECT VERSION(), CURRENT_TIMESTAMP(6)")
             ver, now_ts = cur.fetchone()
@@ -408,6 +458,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                         "conflict_resolve": resolve_proc,
                     },
                 },
+                head_only=head_only,
             )
 
     def _handle_databases(self) -> None:
@@ -569,8 +620,11 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 f"({', '.join(col_defs)}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
             )
             cur.execute(ddl)
-            stmt_count = self._attach_table(conn, cur, db_name, table_name) if auto_attach else 0
-            if not auto_attach:
+            if auto_attach:
+                stmt_count = self._attach_table(conn, cur, db_name, table_name)
+            else:
+                stmt_count = 0
+                db_mod.call_proc_dicts(cur, "temporal.sp_init_db", (db_name,))
                 conn.commit()
             self._send_json(
                 HTTPStatus.CREATED,
@@ -611,6 +665,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
         with db_mod.connection_scope() as (_conn, cur):
             pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
             columns = db_mod.get_table_columns(cur, db_name, table_name)
+            json_cols = {c["name"] for c in columns if (c.get("data_type") or "").lower() == "json"}
 
             if branch_id == "main" and mode != "ledger":
                 safe_db = db_mod.quote_ident(db_name)
@@ -623,7 +678,10 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 col_names = list(cur.column_names)
                 fetched = cur.fetchall()
                 truncated = len(fetched) > ROW_PREVIEW_LIMIT
-                rows = [db_mod.serialize_row(col_names, r) for r in fetched[:ROW_PREVIEW_LIMIT]]
+                rows = [
+                    db_mod.serialize_row(col_names, r, json_columns=json_cols)
+                    for r in fetched[:ROW_PREVIEW_LIMIT]
+                ]
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -640,7 +698,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 )
             else:
                 sets = db_mod.call_proc_dicts(
-                    cur, "temporal.sp_as_of", (db_name, table_name, branch_id, None)
+                    cur, "temporal.sp_as_of", (db_name, table_name, branch_id, None), json_columns=json_cols
                 )
                 tt_rows = sets[0] if sets else []
                 truncated = len(tt_rows) > ROW_PREVIEW_LIMIT
@@ -664,12 +722,21 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if raw_val == "" and col_meta["nullable"]:
             return None
         dtype = (col_meta.get("data_type") or "").lower()
-        if dtype == "json" and isinstance(raw_val, (dict, list)):
-            return _dumps_json_exact(raw_val)
+        if dtype == "json":
+            if isinstance(raw_val, (dict, list)):
+                return _dumps_json_exact(raw_val)
+            if raw_val == "" and not col_meta["nullable"]:
+                raise ValueError(f"Column '{col_meta['name']}' requires valid JSON")
         if raw_val is None or not isinstance(raw_val, str):
             if dtype in ("decimal", "numeric") and isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
                 return Decimal(str(raw_val))
             return raw_val
+        if dtype == "tinyint" and (col_meta.get("column_type") or "").lower() == "tinyint(1)":
+            lowered = raw_val.strip().lower()
+            if lowered == "true":
+                return 1
+            if lowered == "false":
+                return 0
         if dtype in ("int", "bigint", "smallint", "tinyint", "mediumint"):
             try:
                 return int(raw_val)
@@ -772,7 +839,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     )
 
                 # Guard synthetic AUTO_INCREMENT allocation across concurrent branch inserts
-                lock_name = f"te_pk:{db_name}.{table_name}"
+                lock_name = _branch_pk_lock_name(db_name, table_name)
                 cur.execute("SELECT GET_LOCK(%s, 5)", (lock_name,))
                 got_lock = cur.fetchone()[0]
                 if got_lock != 1:
@@ -843,7 +910,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
         branch_id = str(body.get("branch_id", "main")).strip() or "main"
         pk_value = body.get("pk_value")
         row_data = body.get("data")
-        if not db_name or not table_name or pk_value is None or not isinstance(row_data, dict):
+        if (
+            not db_name
+            or not table_name
+            or pk_value is None
+            or str(pk_value).strip() == ""
+            or not isinstance(row_data, dict)
+        ):
             raise ValueError("'db_name', 'table_name', 'pk_value', and object 'data' are required")
 
         with db_mod.connection_scope() as (conn, cur):
@@ -866,13 +939,20 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     )
                     return
 
+                json_cols = {
+                    name for name, meta in meta_by_name.items() if (meta.get("data_type") or "").lower() == "json"
+                }
                 sets = db_mod.call_proc_dicts(
-                    cur, "temporal.sp_as_of", (db_name, table_name, branch_id, None)
+                    cur, "temporal.sp_as_of", (db_name, table_name, branch_id, None), json_columns=json_cols
                 )
                 base_row: dict[str, Any] | None = None
                 for r in (sets[0] if sets else []):
                     if str(r.get(pk_col)) == str(pk_value):
-                        base_row = {k: v for k, v in r.items() if k in meta_by_name}
+                        base_row = {
+                            k: self._coerce_value(meta_by_name[k], v)
+                            for k, v in r.items()
+                            if k in meta_by_name
+                        }
                         break
                 if base_row is None:
                     raise LookupError(f"Row {pk_col}={pk_value} does not exist on branch '{branch_id}'")
@@ -918,7 +998,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
         actor = str(body.get("actor", "")).strip()
         branch_id = str(body.get("branch_id", "main")).strip() or "main"
         pk_value = body.get("pk_value")
-        if not db_name or not table_name or pk_value is None:
+        if not db_name or not table_name or pk_value is None or str(pk_value).strip() == "":
             raise ValueError("'db_name', 'table_name', and 'pk_value' are required")
 
         with db_mod.connection_scope() as (conn, cur):
@@ -996,8 +1076,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
         with db_mod.connection_scope() as (_conn, cur):
             pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
             columns = db_mod.get_table_columns(cur, db_name, table_name)
+            json_cols = {c["name"] for c in columns if (c.get("data_type") or "").lower() == "json"}
             sets = db_mod.call_proc_dicts(
-                cur, "temporal.sp_as_of", (db_name, table_name, branch_id, target_ts)
+                cur, "temporal.sp_as_of", (db_name, table_name, branch_id, target_ts), json_columns=json_cols
             )
             rows = sets[0] if sets else []
             self._send_json(
@@ -1284,8 +1365,18 @@ class TemporalHandler(BaseHTTPRequestHandler):
         choice = str(body.get("resolution_choice", "")).strip().upper()
         manual_json = body.get("manual_snapshot")
         acted_by = str(body.get("actor", "")).strip() or "web_user"
-        if conflict_id is None or choice not in {"SOURCE", "TARGET", "MANUAL"}:
+        if (
+            conflict_id is None
+            or isinstance(conflict_id, bool)
+            or choice not in {"SOURCE", "TARGET", "MANUAL"}
+        ):
             raise ValueError("'conflict_id' and 'resolution_choice' (SOURCE|TARGET|MANUAL) are required")
+        try:
+            cid = int(conflict_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("'conflict_id' must be a positive integer") from exc
+        if cid < 1:
+            raise ValueError("'conflict_id' must be >= 1")
 
         manual_str: str | None = None
         if choice == "MANUAL":
@@ -1316,14 +1407,14 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 return
 
             args_map = {
-                "p_conflict_id": int(conflict_id),
+                "p_conflict_id": cid,
                 "p_resolution_choice": choice,
                 "p_choice": choice,
                 "p_manual_snapshot": manual_str,
                 "p_acted_by": acted_by,
             }
             call_args = _bind_proc_args(
-                proc_name, param_specs, args_map, (int(conflict_id), choice, manual_str, acted_by)
+                proc_name, param_specs, args_map, (cid, choice, manual_str, acted_by)
             )
             sets = db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
             conn.commit()
@@ -1333,9 +1424,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
 def run_server(host: str | None = None, port: int | None = None) -> None:
     """Start the HTTP server."""
     db_mod.load_dotenv()
-    bind_host = host or os.environ.get("API_HOST", "127.0.0.1")
-    bind_port = port or int(os.environ.get("API_PORT", "8000"))
-    server = ThreadingHTTPServer((bind_host, bind_port), TemporalHandler)
+    bind_host = host or os.environ.get("API_HOST", "127.0.0.1") or "127.0.0.1"
+    bind_port = port if port is not None else db_mod._parse_int_env("API_PORT", 8000)
+    server = TemporalHTTPServer((bind_host, bind_port), TemporalHandler)
     print(f"Temporal Engine API + UI running at http://{bind_host}:{bind_port}")
     try:
         server.serve_forever()

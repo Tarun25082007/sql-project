@@ -41,8 +41,12 @@ if exist ".env" (
         if /i "!ENV_KEY!"=="API_PORT" if defined ENV_VAL set "API_PORT=!ENV_VAL!"
     )
 )
+echo(!API_PORT!| findstr /r "^[0-9][0-9]*$" >nul
+if errorlevel 1 set "API_PORT=8000"
 set "PROBE_HOST=%API_HOST%"
 if "%PROBE_HOST%"=="0.0.0.0" set "PROBE_HOST=127.0.0.1"
+set "URL_HOST=%PROBE_HOST%"
+if "%PROBE_HOST%"=="::1" set "URL_HOST=[::1]"
 
 REM 4. Check for mysql.connector
 python -c "import mysql.connector" >nul 2>&1
@@ -66,7 +70,7 @@ if errorlevel 1 (
 )
 
 REM 6. Wait for API_PORT to bind, then open browser
-start "" powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 30;$i++){try{$c=New-Object Net.Sockets.TcpClient('%PROBE_HOST%',%API_PORT%);$c.Close();Start-Process 'http://%PROBE_HOST%:%API_PORT%';break}catch{Start-Sleep -Milliseconds 300}}"
+start "" powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 30;$i++){try{$c=New-Object Net.Sockets.TcpClient('%PROBE_HOST%',%API_PORT%);$c.Close();Start-Process 'http://%URL_HOST%:%API_PORT%';break}catch{Start-Sleep -Milliseconds 300}}"
 
 REM 7. Run the app
 python backend\app.py
