@@ -284,7 +284,7 @@
     els.diffSource.innerHTML = "";
     els.diffTarget.innerHTML = "";
     els.editorSourceLabel.textContent =
-      "No attached tables found. Click 'Attach Table' to register a MySQL base table in temporal_engine.";
+      "No attached tables found. Click 'Attach Table' to register a MySQL base table in temporal.";
     els.editorTruncationNotice.hidden = true;
     els.editorTruncationNotice.textContent = "";
     els.editorTable.querySelector("thead").innerHTML = "";
@@ -299,7 +299,7 @@
     els.conflictsTable.querySelector("tbody").innerHTML =
       '<tr><td colspan="6" class="muted">No merge conflicts recorded.</td></tr>';
     els.ledgerTable.querySelector("tbody").innerHTML =
-      '<tr><td colspan="10" class="muted">No audit_ledger entries yet.</td></tr>';
+      '<tr><td colspan="10" class="muted">No ledger entries yet.</td></tr>';
     delete els.verifyResultBox.dataset.status;
     els.verifyResultBox.innerHTML = '<p class="muted">Attach a table to verify its database hash chain.</p>';
     updateEditorWriteControls();
@@ -316,7 +316,7 @@
       const farhanReady = Boolean(caps.branch_create && caps.branch_diff && caps.branch_merge);
       els.branchCapNote.textContent = farhanReady
         ? `Branching & merge SPs active (${caps.branch_create}, ${caps.branch_diff}, ${caps.branch_merge}).`
-        : "Core temporal_engine SPs active (01–03). Create/Diff/Merge procedures activate automatically once 04_branch_sps.sql and 05_diff_merge_sps.sql are loaded.";
+        : "Core temporal SPs active (01–03). Create/Diff/Merge procedures activate automatically once 04_branches.sql and 05_merge.sql are loaded.";
     } catch (err) {
       if (isAbortError(err)) throw err;
       els.healthPill.dataset.state = "err";
@@ -481,9 +481,9 @@
     } else if (!isBranchActive) {
       els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (${branchStatus} — read-only) on ${state.dbName}.${state.tableName}`;
     } else if (!hasBranchWriteSp) {
-      els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (read-only: sp_record_branch_change unavailable) on ${state.dbName}.${state.tableName}`;
+      els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (read-only: sp_branch_write unavailable) on ${state.dbName}.${state.tableName}`;
     } else {
-      els.editorSourceLabel.textContent = `Viewing isolated branch '${state.branchId}' on ${state.dbName}.${state.tableName} (changes stored in audit_ledger)`;
+      els.editorSourceLabel.textContent = `Viewing isolated branch '${state.branchId}' on ${state.dbName}.${state.tableName} (changes stored in ledger)`;
     }
 
     if (rowsRes.truncated) {
@@ -525,8 +525,8 @@
     }
 
     for (const row of rows) {
-      const record = isLive ? row : (row.row_data || {});
-      const pkVal = isLive ? row[pkCol] : row.entity_pk;
+      const record = row;
+      const pkVal = row[pkCol];
       const tr = document.createElement("tr");
 
       for (let idx = 0; idx < cols.length; idx += 1) {
@@ -589,17 +589,20 @@
     thead.innerHTML = "";
     tbody.innerHTML = "";
 
-    const cols = ["entity_pk", "source_branch", "op_type", "acted_by", "valid_from", "row_data"];
+    const rows = data.rows || [];
+    const tableCols = (data.columns || []).map((c) => c.name);
+    const metaCols = ["_branch", "_op", "_actor", "_valid_from"];
+    const cols = tableCols.length ? [...tableCols, ...metaCols] : (rows[0] ? Object.keys(rows[0]) : metaCols);
+    const pkCol = data.pk_column || tableCols[0] || "";
     const hr = document.createElement("tr");
     for (const c of cols) {
       const th = document.createElement("th");
       th.scope = "col";
-      th.textContent = c;
+      th.textContent = c === pkCol ? `${c} (PK)` : c;
       hr.appendChild(th);
     }
     thead.appendChild(hr);
 
-    const rows = data.rows || [];
     if (!rows.length) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
@@ -613,18 +616,22 @@
 
     for (const r of rows) {
       const tr = document.createElement("tr");
-      tr.appendChild(createCell("th", escapeText(r.entity_pk), "mono", "entity_pk"));
-      tr.appendChild(createCell("td", escapeText(r.source_branch), "mono", "source_branch"));
-      const opTd = document.createElement("td");
-      opTd.dataset.label = "op_type";
-      const badge = document.createElement("span");
-      badge.className = `op-badge op-${r.op_type}`;
-      badge.textContent = r.op_type;
-      opTd.appendChild(badge);
-      tr.appendChild(opTd);
-      tr.appendChild(createCell("td", escapeText(r.acted_by), "", "acted_by"));
-      tr.appendChild(createCell("td", escapeText(r.valid_from), "mono", "valid_from"));
-      tr.appendChild(createCell("td", formatJsonCell(r.row_data), "mono json-cell", "row_data"));
+      for (let idx = 0; idx < cols.length; idx += 1) {
+        const colName = cols[idx];
+        const tag = idx === 0 ? "th" : "td";
+        if (colName === "_op") {
+          const opTd = document.createElement("td");
+          opTd.dataset.label = "_op";
+          const badge = document.createElement("span");
+          badge.className = `op-badge op-${r._op}`;
+          badge.textContent = r._op || "";
+          opTd.appendChild(badge);
+          tr.appendChild(opTd);
+        } else {
+          const isMono = colName === pkCol || colName === "_branch" || colName === "_valid_from";
+          tr.appendChild(createCell(tag, escapeText(r[colName]), isMono ? "mono" : "", colName));
+        }
+      }
       tbody.appendChild(tr);
     }
     announce(`Time-travel returned ${rows.length} rows.`);
@@ -899,7 +906,7 @@
 
   function openDeleteModal(pkVal) {
     state.pendingDeletePk = pkVal;
-    els.deleteDialogMsg.textContent = `Delete row ${state.schema.pk_column}=${pkVal} from ${state.dbName}.${state.tableName}? The full snapshot stays preserved in audit_ledger.`;
+    els.deleteDialogMsg.textContent = `Delete row ${state.schema.pk_column}=${pkVal} from ${state.dbName}.${state.tableName}? The full snapshot stays preserved in ledger.`;
     els.deleteDialog.showModal();
   }
 
@@ -1095,7 +1102,7 @@
         }
         els.rowDialog.close("saved");
         await refreshAll();
-        announce("Row saved and hashed into audit_ledger.", "ok");
+        announce("Row saved and hashed into ledger.", "ok");
       } catch (err) {
         if (!isAbortError(err)) {
           els.rowDialogError.textContent = err.message;
@@ -1126,7 +1133,7 @@
         }),
       });
       await refreshAll();
-      announce(`Deleted row ${pkVal}; snapshot retained in audit_ledger.`, "ok");
+      announce(`Deleted row ${pkVal}; snapshot retained in ledger.`, "ok");
     } catch (err) {
       if (!isAbortError(err)) announce(err.message, "error");
     }

@@ -1,29 +1,29 @@
 -- ============================================================================
--- Reusable Temporal Engine: Audit Ledger Triggers & Hash-Chain Verification
--- Target: temporal_engine (MySQL 8.0+ InnoDB)
+-- Temporal Engine: Ledger Triggers & Hash-Chain Verification
+-- Target: temporal (MySQL 8.0+ InnoDB)
 -- ============================================================================
 
-USE temporal_engine;
+USE temporal;
 
-DROP TRIGGER IF EXISTS trg_ledger_before_insert;
-DROP TRIGGER IF EXISTS trg_ledger_block_update;
-DROP TRIGGER IF EXISTS trg_ledger_block_delete;
-DROP PROCEDURE IF EXISTS sp_verify_audit_chain;
+DROP TRIGGER IF EXISTS trg_ledger_bi;
+DROP TRIGGER IF EXISTS trg_ledger_no_upd;
+DROP TRIGGER IF EXISTS trg_ledger_no_del;
+DROP PROCEDURE IF EXISTS sp_verify;
 
 DELIMITER //
 
 -- ----------------------------------------------------------------------------
--- 1. trg_ledger_before_insert: per-database SHA-256 hash chain
+-- 1. trg_ledger_bi: per-database SHA-256 hash chain
 -- ----------------------------------------------------------------------------
-CREATE TRIGGER trg_ledger_before_insert
-BEFORE INSERT ON audit_ledger
+CREATE TRIGGER trg_ledger_bi
+BEFORE INSERT ON ledger
 FOR EACH ROW
 BEGIN
   DECLARE v_prev_hash CHAR(64) DEFAULT REPEAT('0', 64);
   DECLARE v_lock_branch VARCHAR(64) DEFAULT NULL;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_prev_hash = REPEAT('0', 64);
 
-  -- Serialize hash-chain appends per database without locking audit_ledger itself (Error 1442)
+  -- Serialize hash-chain appends per database without locking ledger itself (Error 1442)
   SELECT branch_id
     INTO v_lock_branch
     FROM branches
@@ -36,12 +36,12 @@ BEGIN
   END IF;
 
   IF NEW.acted_by IS NULL OR NEW.acted_by = '' THEN
-    SET NEW.acted_by = COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER());
+    SET NEW.acted_by = COALESCE(NULLIF(@actor, ''), CURRENT_USER());
   END IF;
 
   SELECT row_hash
     INTO v_prev_hash
-    FROM audit_ledger
+    FROM ledger
    WHERE db_name = NEW.db_name
    ORDER BY ledger_id DESC
    LIMIT 1;
@@ -66,31 +66,31 @@ BEGIN
 END //
 
 -- ----------------------------------------------------------------------------
--- 2. trg_ledger_block_update: enforce append-only immutability
+-- 2. trg_ledger_no_upd: enforce append-only immutability
 -- ----------------------------------------------------------------------------
-CREATE TRIGGER trg_ledger_block_update
-BEFORE UPDATE ON audit_ledger
+CREATE TRIGGER trg_ledger_no_upd
+BEFORE UPDATE ON ledger
 FOR EACH ROW
 BEGIN
   SIGNAL SQLSTATE '45000'
-    SET MESSAGE_TEXT = 'audit_ledger is append-only: UPDATE is forbidden';
+    SET MESSAGE_TEXT = 'ledger is append-only: UPDATE is forbidden';
 END //
 
 -- ----------------------------------------------------------------------------
--- 3. trg_ledger_block_delete: enforce append-only immutability
+-- 3. trg_ledger_no_del: enforce append-only immutability
 -- ----------------------------------------------------------------------------
-CREATE TRIGGER trg_ledger_block_delete
-BEFORE DELETE ON audit_ledger
+CREATE TRIGGER trg_ledger_no_del
+BEFORE DELETE ON ledger
 FOR EACH ROW
 BEGIN
   SIGNAL SQLSTATE '45000'
-    SET MESSAGE_TEXT = 'audit_ledger is append-only: DELETE is forbidden';
+    SET MESSAGE_TEXT = 'ledger is append-only: DELETE is forbidden';
 END //
 
 -- ----------------------------------------------------------------------------
--- 4. sp_verify_audit_chain: verify hash chain for a given database
+-- 4. sp_verify: verify hash chain for a given database
 -- ----------------------------------------------------------------------------
-CREATE PROCEDURE sp_verify_audit_chain(
+CREATE PROCEDURE sp_verify(
   IN p_db_name VARCHAR(64)
 )
 BEGIN
@@ -125,7 +125,7 @@ BEGIN
       valid_from,
       prev_row_hash,
       row_hash
-    FROM audit_ledger
+    FROM ledger
     WHERE db_name = p_db_name
     ORDER BY ledger_id ASC;
 

@@ -1,4 +1,4 @@
-"""Thin, ORM-free MySQL 8.0+ database helpers for temporal_engine."""
+"""Thin, ORM-free MySQL 8.0+ database helpers for temporal."""
 
 from __future__ import annotations
 
@@ -49,13 +49,13 @@ def get_pool() -> pooling.MySQLConnectionPool:
                 raw_size = 16
             pool_size = min(max(raw_size, 2), 32)
             _POOL = pooling.MySQLConnectionPool(
-                pool_name="temporal_engine_pool",
+                pool_name="temporal_pool",
                 pool_size=pool_size,
                 host=os.environ.get("DB_HOST", "localhost"),
                 port=int(os.environ.get("DB_PORT", "3306")),
                 user=os.environ.get("DB_USER", "root"),
                 password=os.environ.get("DB_PASSWORD", ""),
-                database="temporal_engine",
+                database="temporal",
                 autocommit=False,
             )
     return _POOL
@@ -81,7 +81,7 @@ def connection_scope() -> Iterator[tuple[Any, Any]]:
         raise
     finally:
         try:
-            cur.execute("SET @temporal_actor = NULL, @temporal_branch = NULL")
+            cur.execute("SET @actor = NULL, @branch = NULL")
         except Exception:
             pass
         try:
@@ -250,7 +250,7 @@ def call_proc_dicts(cursor, proc_name: str, args: tuple[Any, ...]) -> list[list[
 
 
 def get_installed_procedure_specs(cursor) -> dict[str, list[dict[str, str]]]:
-    """Inspect INFORMATION_SCHEMA for installed temporal_engine routines and full parameter specs."""
+    """Inspect INFORMATION_SCHEMA for installed temporal routines and full parameter specs."""
     cursor.execute(
         """
         SELECT r.ROUTINE_NAME, p.PARAMETER_NAME, p.PARAMETER_MODE, p.DATA_TYPE
@@ -258,7 +258,7 @@ def get_installed_procedure_specs(cursor) -> dict[str, list[dict[str, str]]]:
           LEFT JOIN INFORMATION_SCHEMA.PARAMETERS p
             ON p.SPECIFIC_SCHEMA = r.ROUTINE_SCHEMA
            AND p.SPECIFIC_NAME   = r.ROUTINE_NAME
-         WHERE r.ROUTINE_SCHEMA = 'temporal_engine'
+         WHERE r.ROUTINE_SCHEMA = 'temporal'
            AND r.ROUTINE_TYPE   = 'PROCEDURE'
          ORDER BY r.ROUTINE_NAME ASC, p.ORDINAL_POSITION ASC
         """
@@ -278,7 +278,7 @@ def get_installed_procedure_specs(cursor) -> dict[str, list[dict[str, str]]]:
 
 
 def get_installed_procedures(cursor) -> dict[str, list[str]]:
-    """Backward-compatible helper returning IN parameter names per temporal_engine procedure."""
+    """Backward-compatible helper returning IN parameter names per temporal procedure."""
     specs = get_installed_procedure_specs(cursor)
     return {
         proc_name: [p["name"] for p in params if p["mode"] == "IN"]
@@ -287,11 +287,11 @@ def get_installed_procedures(cursor) -> dict[str, list[str]]:
 
 
 def validate_registered_table(cursor, db_name: str, table_name: str) -> str:
-    """Verify (db_name, table_name) is registered in temporal_engine and return pk_column."""
+    """Verify (db_name, table_name) is registered in temporal and return pk_column."""
     cursor.execute(
         """
         SELECT pk_column
-          FROM temporal_engine.registered_tables
+          FROM temporal.tables_reg
          WHERE db_name = %s
            AND table_name = %s
         """,
@@ -299,7 +299,7 @@ def validate_registered_table(cursor, db_name: str, table_name: str) -> str:
     )
     row = cursor.fetchone()
     if not row:
-        raise LookupError(f"Table '{db_name}.{table_name}' is not registered in temporal_engine")
+        raise LookupError(f"Table '{db_name}.{table_name}' is not registered in temporal")
     return str(row[0])
 
 

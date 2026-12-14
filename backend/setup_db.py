@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command MySQL 8.0+ setup & seed runner for temporal_engine."""
+"""One-command MySQL 8.0+ setup & seed runner for temporal."""
 
 from __future__ import annotations
 
@@ -20,13 +20,13 @@ import db as db_mod  # noqa: E402
 
 
 REQUIRED_SCRIPTS = (
-    "01_engine_schema.sql",
-    "02_engine_triggers_hash.sql",
-    "03_engine_time_travel_attach.sql",
+    "01_schema.sql",
+    "02_triggers.sql",
+    "03_time_travel.sql",
 )
 OPTIONAL_SCRIPTS = (
-    "04_branch_sps.sql",
-    "05_diff_merge_sps.sql",
+    "04_branches.sql",
+    "05_merge.sql",
     "06_seed.sql",
 )
 
@@ -54,8 +54,8 @@ def verify_prerequisites(cur, root_dir: Path, with_qa: bool) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Initialize temporal_engine, seed showcase DBs, and optionally run SQL QA.")
-    parser.add_argument("--fresh", action="store_true", help="Drop and rebuild temporal_engine, rx_audit_db, demo_inventory_db, qa_temporal_db.")
+    parser = argparse.ArgumentParser(description="Initialize temporal, seed showcase DBs, and optionally run SQL QA.")
+    parser.add_argument("--fresh", action="store_true", help="Drop and rebuild temporal, rx_audit_db, demo_inventory_db, qa_temporal_db.")
     parser.add_argument("--with-qa", action="store_true", help="Also execute test_suite.sql after seeding.")
     args = parser.parse_args()
 
@@ -76,7 +76,7 @@ def main() -> int:
             return 1
 
         if args.fresh:
-            for d in ("temporal_engine", "rx_audit_db", "demo_inventory_db", "qa_temporal_db"):
+            for d in ("temporal", "rx_audit_db", "demo_inventory_db", "qa_temporal_db"):
                 cur.execute(f"DROP DATABASE IF EXISTS `{d}`")
             print("[SETUP] Dropped existing showcase/engine databases.")
 

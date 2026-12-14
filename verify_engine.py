@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end verification suite for the reusable temporal_engine."""
+"""End-to-end verification suite for the reusable temporal."""
 
 import json
 import os
@@ -76,6 +76,17 @@ def fetch_proc_rows(cursor) -> list[tuple]:
         return [r for res in cursor.stored_results() for r in res.fetchall()]
 
 
+def fetch_proc_dicts(cursor) -> list[dict]:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        rows = []
+        for res in cursor.stored_results():
+            cols = list(res.column_names)
+            for row in res.fetchall():
+                rows.append(dict(zip(cols, row)))
+        return rows
+
+
 def run_attach(db_name: str, table_name: str, expect_ok: bool = True) -> bool:
     res = subprocess.run(
         [sys.executable, str(ROOT / "attach_table.py"), db_name, table_name],
@@ -107,15 +118,15 @@ def main() -> int:
     cur = conn.cursor()
 
     try:
-        # 1. Drop and rebuild temporal_engine
-        cur.execute("DROP DATABASE IF EXISTS temporal_engine")
+        # 1. Drop and rebuild temporal
+        cur.execute("DROP DATABASE IF EXISTS temporal")
         for sql_file in (
-            "01_engine_schema.sql",
-            "02_engine_triggers_hash.sql",
-            "03_engine_time_travel_attach.sql",
+            "01_schema.sql",
+            "02_triggers.sql",
+            "03_time_travel.sql",
         ):
             execute_sql_script(cur, ROOT / sql_file)
-        all_passed &= report("Rebuild temporal_engine from 01-03 SQL scripts", True)
+        all_passed &= report("Rebuild temporal from 01-03 SQL scripts", True)
 
         # 2. Create two unrelated demo databases + edge-case tables
         cur.execute("DROP DATABASE IF EXISTS rx_audit_db")
@@ -215,13 +226,13 @@ def main() -> int:
             run_attach("demo_inventory_db", "composite_pk_table", expect_ok=False),
         )
         all_passed &= report(
-            "Reject attaching to temporal_engine itself",
-            run_attach("temporal_engine", "audit_ledger", expect_ok=False),
+            "Reject attaching to temporal itself",
+            run_attach("temporal", "ledger", expect_ok=False),
         )
 
         # 4. Perform INSERT -> UPDATE -> DELETE on both DBs (including NULLs, quotes, empty session vars)
-        cur.execute("SET @temporal_actor = 'dr_tarun'")
-        cur.execute("SET @temporal_branch = ''")
+        cur.execute("SET @actor = 'dr_tarun'")
+        cur.execute("SET @branch = ''")
 
         cur.execute("INSERT INTO rx_audit_db.patients (full_name) VALUES ('Alice')")
         pat_id = cur.lastrowid
@@ -242,7 +253,7 @@ def main() -> int:
         t1 = cur.fetchone()[0]
 
         time.sleep(0.05)
-        cur.execute("SET @temporal_actor = ''")
+        cur.execute("SET @actor = ''")
         cur.execute(
             "UPDATE rx_audit_db.prescriptions SET dosage = '875mg', notes = 'O''Reilly & \"quoted\"' WHERE prescription_id = %s",
             (rx_id,),
@@ -257,7 +268,7 @@ def main() -> int:
         t2 = cur.fetchone()[0]
 
         time.sleep(0.05)
-        cur.execute("SET @temporal_actor = 'dr_tarun'")
+        cur.execute("SET @actor = 'dr_tarun'")
         cur.execute("DELETE FROM rx_audit_db.prescriptions WHERE prescription_id = %s", (rx_id,))
         cur.execute("DELETE FROM demo_inventory_db.items WHERE item_id = %s", (item_id,))
 
@@ -265,26 +276,26 @@ def main() -> int:
         cur.execute("SELECT CURRENT_TIMESTAMP(6)")
         t3 = cur.fetchone()[0]
 
-        # 5a. Time-travel checks on rx_audit_db.prescriptions
-        cur.callproc("temporal_engine.sp_time_travel", ("rx_audit_db", "prescriptions", "main", t1))
-        rx_t1 = fetch_proc_rows(cur)
-        rx_t1_dosage = json.loads(rx_t1[0][2])["dosage"] if rx_t1 else None
+        # 5a. Time-travel checks on rx_audit_db.prescriptions (real table columns)
+        cur.callproc("temporal.sp_as_of", ("rx_audit_db", "prescriptions", "main", t1))
+        rx_t1 = fetch_proc_dicts(cur)
+        rx_t1_dosage = rx_t1[0]["dosage"] if rx_t1 else None
         all_passed &= report(
             "Time-travel rx_audit_db.prescriptions @ t1",
-            len(rx_t1) == 1 and rx_t1_dosage == "500mg" and rx_t1[0][4] == "dr_tarun",
+            len(rx_t1) == 1 and rx_t1_dosage == "500mg" and rx_t1[0]["_actor"] == "dr_tarun",
             f"dosage={rx_t1_dosage}",
         )
 
-        cur.callproc("temporal_engine.sp_time_travel", ("rx_audit_db", "prescriptions", "main", t2))
-        rx_t2 = fetch_proc_rows(cur)
-        rx_t2_json = json.loads(rx_t2[0][2]) if rx_t2 else {}
+        cur.callproc("temporal.sp_as_of", ("rx_audit_db", "prescriptions", "main", t2))
+        rx_t2 = fetch_proc_dicts(cur)
+        rx_t2_dosage = rx_t2[0]["dosage"] if rx_t2 else None
         all_passed &= report(
-            "Time-travel rx_audit_db.prescriptions @ t2 (with empty @temporal_actor fallback & quotes)",
-            len(rx_t2) == 1 and rx_t2_json.get("dosage") == "875mg" and rx_t2[0][4] != "",
-            f"dosage={rx_t2_json.get('dosage')}, actor={rx_t2[0][4] if rx_t2 else None}",
+            "Time-travel rx_audit_db.prescriptions @ t2 (with empty @actor fallback & quotes)",
+            len(rx_t2) == 1 and rx_t2_dosage == "875mg" and rx_t2[0]["_actor"] != "",
+            f"dosage={rx_t2_dosage}, actor={rx_t2[0]['_actor'] if rx_t2 else None}",
         )
 
-        cur.callproc("temporal_engine.sp_time_travel", ("rx_audit_db", "prescriptions", "main", t3))
+        cur.callproc("temporal.sp_as_of", ("rx_audit_db", "prescriptions", "main", t3))
         rx_t3 = fetch_proc_rows(cur)
         all_passed &= report(
             "Time-travel rx_audit_db.prescriptions @ t3 (post-DELETE)",
@@ -292,11 +303,11 @@ def main() -> int:
             f"rows={len(rx_t3)}",
         )
 
-        # 5b. sp_record_timeline check
-        cur.callproc("temporal_engine.sp_record_timeline", ("rx_audit_db", "prescriptions", str(rx_id), "main"))
+        # 5b. sp_history check
+        cur.callproc("temporal.sp_history", ("rx_audit_db", "prescriptions", str(rx_id), "main"))
         tl = fetch_proc_rows(cur)
         all_passed &= report(
-            "sp_record_timeline returns 3 half-open intervals",
+            "sp_history returns 3 half-open intervals",
             len(tl) == 3 and tl[0][9] == tl[1][8] and tl[1][9] == tl[2][8] and str(tl[2][9]).startswith("9999-12-31"),
             f"intervals={len(tl)}",
         )
@@ -313,7 +324,7 @@ def main() -> int:
         t_branch_a = cur.fetchone()[0]
 
         cur.execute(
-            "INSERT INTO temporal_engine.branches (db_name, branch_id, parent_branch_id, base_timestamp, status, created_by) "
+            "INSERT INTO temporal.branches (db_name, branch_id, parent_branch_id, base_timestamp, status, created_by) "
             "VALUES ('rx_audit_db', 'feat_a', 'main', %s, 'ACTIVE', 'dr_tarun')",
             (t_branch_a,),
         )
@@ -326,28 +337,28 @@ def main() -> int:
         # Predate branch base_timestamp check
         predate_blocked = False
         try:
-            cur.callproc("temporal_engine.sp_time_travel", ("rx_audit_db", "prescriptions", "feat_a", t1))
+            cur.callproc("temporal.sp_as_of", ("rx_audit_db", "prescriptions", "feat_a", t1))
         except mysql_errors.DatabaseError as err:
             predate_blocked = err.sqlstate == "45000"
-        all_passed &= report("sp_time_travel rejects timestamp predating branch base_timestamp", predate_blocked)
+        all_passed &= report("sp_as_of rejects timestamp predating branch base_timestamp", predate_blocked)
 
         # feat_a @ NOW (NULL target_ts) should still see 200mg, not main's 600mg
-        cur.callproc("temporal_engine.sp_time_travel", ("rx_audit_db", "prescriptions", "feat_a", None))
-        feat_a_rows = fetch_proc_rows(cur)
-        feat_a_dosage = json.loads(feat_a_rows[0][2])["dosage"] if feat_a_rows else None
+        cur.callproc("temporal.sp_as_of", ("rx_audit_db", "prescriptions", "feat_a", None))
+        feat_a_rows = fetch_proc_dicts(cur)
+        feat_a_dosage = feat_a_rows[0]["dosage"] if feat_a_rows else None
         all_passed &= report(
             "Multi-branch time-travel isolates feat_a from post-branch main writes",
             len(feat_a_rows) == 1 and feat_a_dosage == "200mg",
             f"dosage={feat_a_dosage}",
         )
 
-        # 5d. Direct audit_ledger INSERT omitting defaulted columns (Farhan merge contract)
+        # 5d. Direct ledger INSERT omitting defaulted columns (Farhan merge contract)
         cur.execute(
-            "INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type) "
+            "INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type) "
             "VALUES ('rx_audit_db', 'prescriptions', %s, 'feat_a', JSON_OBJECT('prescription_id', %s, 'dosage', '400mg'), 'UPDATE')",
             (str(rx2_id), rx2_id),
         )
-        all_passed &= report("Direct audit_ledger INSERT omitting defaulted hash/actor columns", True)
+        all_passed &= report("Direct ledger INSERT omitting defaulted hash/actor columns", True)
 
         # 5e. Concurrent inserts on demo_inventory_db.items to verify FOR UPDATE hash-chain safety
         conc_errors = []
@@ -377,29 +388,29 @@ def main() -> int:
 
         # 5f. Hash-chain verification on both DBs
         for db, expected_min_rows in (("rx_audit_db", 6), ("demo_inventory_db", 23)):
-            cur.callproc("temporal_engine.sp_verify_audit_chain", (db,))
+            cur.callproc("temporal.sp_verify", (db,))
             rows = fetch_proc_rows(cur)
             ok = len(rows) == 1 and rows[0][1] == "VALID" and rows[0][2] >= expected_min_rows
             all_passed &= report(
-                f"sp_verify_audit_chain('{db}')",
+                f"sp_verify('{db}')",
                 ok,
                 f"status={rows[0][1] if rows else None}, rows_checked={rows[0][2] if rows else None}",
             )
 
-        # 5g. Adversarial UPDATE & DELETE on temporal_engine.audit_ledger
+        # 5g. Adversarial UPDATE & DELETE on temporal.ledger
         update_blocked = False
         try:
-            cur.execute("UPDATE temporal_engine.audit_ledger SET acted_by = 'hacker' WHERE ledger_id = 1")
+            cur.execute("UPDATE temporal.ledger SET acted_by = 'hacker' WHERE ledger_id = 1")
         except mysql_errors.DatabaseError as err:
             update_blocked = err.sqlstate == "45000"
-        all_passed &= report("Block direct UPDATE on temporal_engine.audit_ledger", update_blocked)
+        all_passed &= report("Block direct UPDATE on temporal.ledger", update_blocked)
 
         delete_blocked = False
         try:
-            cur.execute("DELETE FROM temporal_engine.audit_ledger WHERE ledger_id = 1")
+            cur.execute("DELETE FROM temporal.ledger WHERE ledger_id = 1")
         except mysql_errors.DatabaseError as err:
             delete_blocked = err.sqlstate == "45000"
-        all_passed &= report("Block direct DELETE on temporal_engine.audit_ledger", delete_blocked)
+        all_passed &= report("Block direct DELETE on temporal.ledger", delete_blocked)
 
     finally:
         cur.close()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attach temporal_engine audit triggers to any MySQL 8.0+ table."""
+"""Attach temporal audit triggers to any MySQL 8.0+ table."""
 
 import os
 import sys
@@ -38,7 +38,7 @@ def main() -> int:
             port=int(os.environ.get("DB_PORT", "3306")),
             user=os.environ.get("DB_USER", "root"),
             password=os.environ.get("DB_PASSWORD", ""),
-            database="temporal_engine",
+            database="temporal",
         )
     except mysql.connector.Error as err:
         print(f"Database connection failed: {err}", file=sys.stderr)
@@ -46,7 +46,7 @@ def main() -> int:
 
     cursor = conn.cursor()
     try:
-        cursor.callproc("sp_generate_attach_sql", (db_name, table_name))
+        cursor.callproc("sp_attach", (db_name, table_name))
 
         statements = []
         with warnings.catch_warnings():
@@ -64,7 +64,7 @@ def main() -> int:
 
         conn.commit()
         print(
-            f"Successfully attached temporal_engine audit triggers to {db_name}.{table_name} "
+            f"Successfully attached temporal audit triggers to {db_name}.{table_name} "
             f"({len(statements)} DDL statements executed)."
         )
         return 0

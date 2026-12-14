@@ -91,7 +91,7 @@ class TemporalApiIntegrationTests(unittest.TestCase):
 
         code, health, _ = self._req("GET", "/api/health")
         self.assertEqual(code, 200)
-        self.assertTrue(health["capabilities"]["core_temporal_engine"])
+        self.assertTrue(health["capabilities"]["core_temporal"])
 
     def test_02_databases_schema_and_seeded_rows(self) -> None:
         code, dbs, _ = self._req("GET", "/api/databases")
@@ -362,7 +362,7 @@ class TemporalApiIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 422)
 
     def test_08_session_variable_isolation_and_branch_404(self) -> None:
-        # 1. Verify pooled @temporal_actor does not bleed across HTTP requests
+        # 1. Verify pooled @actor does not bleed across HTTP requests
         orig_pool = db_mod._POOL
         orig_size = os.environ.get("DB_POOL_SIZE")
         created_pks: list[int] = []

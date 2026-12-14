@@ -1,18 +1,18 @@
 -- ============================================================================
--- Reusable Temporal Time-Travel & Cryptographic Audit Engine Schema
+-- Temporal Engine Schema
 -- Dialect: MySQL 8.0+ (InnoDB)
 -- ============================================================================
 
-CREATE DATABASE IF NOT EXISTS temporal_engine
+CREATE DATABASE IF NOT EXISTS temporal
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_unicode_ci;
 
-USE temporal_engine;
+USE temporal;
 
 -- ----------------------------------------------------------------------------
--- 1. registered_tables
+-- 1. tables_reg: attached user tables
 -- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS registered_tables (
+CREATE TABLE IF NOT EXISTS tables_reg (
   db_name       VARCHAR(64) NOT NULL,
   table_name    VARCHAR(64) NOT NULL,
   pk_column     VARCHAR(64) NOT NULL,
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS registered_tables (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 2. branches
+-- 2. branches: branch lineage per database
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS branches (
   db_name          VARCHAR(64)                        NOT NULL,
@@ -33,15 +33,15 @@ CREATE TABLE IF NOT EXISTS branches (
   created_at       DATETIME(6)                        NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (db_name, branch_id),
   INDEX idx_branches_parent (db_name, parent_branch_id),
-  CONSTRAINT fk_engine_branches_parent
+  CONSTRAINT fk_branches_parent
     FOREIGN KEY (db_name, parent_branch_id) REFERENCES branches (db_name, branch_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 3. audit_ledger (strictly append-only)
+-- 3. ledger: strictly append-only audit snapshots
 -- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS audit_ledger (
+CREATE TABLE IF NOT EXISTS ledger (
   ledger_id     BIGINT                             NOT NULL AUTO_INCREMENT,
   db_name       VARCHAR(64)                        NOT NULL,
   table_name    VARCHAR(64)                        NOT NULL,
@@ -63,9 +63,9 @@ CREATE TABLE IF NOT EXISTS audit_ledger (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 4. merge_conflicts
+-- 4. conflicts: staged 3-way merge conflicts
 -- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS merge_conflicts (
+CREATE TABLE IF NOT EXISTS conflicts (
   conflict_id       BIGINT                             NOT NULL AUTO_INCREMENT,
   db_name           VARCHAR(64)                        NOT NULL,
   table_name        VARCHAR(64)                        NOT NULL,
@@ -80,20 +80,20 @@ CREATE TABLE IF NOT EXISTS merge_conflicts (
   detected_at       DATETIME(6)                        NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   resolved_at       DATETIME(6)                        NULL,
   PRIMARY KEY (conflict_id),
-  INDEX idx_engine_conflicts_lookup (db_name, table_name, source_branch, target_branch, status),
-  INDEX idx_engine_conflicts_target (db_name, target_branch),
-  CONSTRAINT fk_engine_conflicts_source
+  INDEX idx_conflicts_lookup (db_name, table_name, source_branch, target_branch, status),
+  INDEX idx_conflicts_target (db_name, target_branch),
+  CONSTRAINT fk_conflicts_source
     FOREIGN KEY (db_name, source_branch) REFERENCES branches (db_name, branch_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT,
-  CONSTRAINT fk_engine_conflicts_target
+  CONSTRAINT fk_conflicts_target
     FOREIGN KEY (db_name, target_branch) REFERENCES branches (db_name, branch_id)
     ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 5. v_audit_timeline
+-- 5. v_timeline: half-open [valid_from, valid_to) intervals
 -- ----------------------------------------------------------------------------
-CREATE OR REPLACE VIEW v_audit_timeline AS
+CREATE OR REPLACE VIEW v_timeline AS
 SELECT
   ledger_id,
   db_name,
@@ -108,4 +108,4 @@ SELECT
     OVER (PARTITION BY db_name, table_name, branch_id, entity_pk ORDER BY valid_from ASC, ledger_id ASC) AS valid_to,
   prev_row_hash,
   row_hash
-FROM audit_ledger;
+FROM ledger;

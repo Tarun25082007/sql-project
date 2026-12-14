@@ -1,13 +1,6 @@
 -- ============================================================================
 -- Seed Data & Showcase Databases for Temporal Engine
--- Author: Gowtham
 -- Dialect: MySQL 8.0+ (InnoDB)
--- ============================================================================
--- Creates two clean target databases with ZERO temporal/audit columns:
---   1. rx_audit_db       (Primary Medical Compliance Showcase)
---   2. demo_inventory_db (Reusability Proof Across Unrelated Domain)
--- Attaches temporal_engine audit triggers and seeds a multi-step timeline
--- (INSERT -> UPDATE -> DELETE + branch baseline) for immediate verification.
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
@@ -77,12 +70,12 @@ CREATE TABLE IF NOT EXISTS items (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 3. Initialize Databases & Register Tables in temporal_engine
+-- 3. Initialize Databases & Register Tables in temporal
 -- ----------------------------------------------------------------------------
-CALL temporal_engine.sp_init_database('rx_audit_db');
-CALL temporal_engine.sp_init_database('demo_inventory_db');
+CALL temporal.sp_init_db('rx_audit_db');
+CALL temporal.sp_init_db('demo_inventory_db');
 
-INSERT INTO temporal_engine.registered_tables (db_name, table_name, pk_column)
+INSERT INTO temporal.tables_reg (db_name, table_name, pk_column)
 VALUES
   ('rx_audit_db', 'patients', 'patient_id'),
   ('rx_audit_db', 'doctors', 'doctor_id'),
@@ -93,133 +86,133 @@ ON DUPLICATE KEY UPDATE
   pk_column = VALUES(pk_column);
 
 -- ----------------------------------------------------------------------------
--- 4. Attach Standard temporal_engine Audit Triggers
---    (Matches sp_generate_attach_sql output; idempotent via DROP IF EXISTS)
+-- 4. Attach Standard temporal Audit Triggers
+--    (Matches sp_attach output; idempotent via DROP IF EXISTS)
 -- ----------------------------------------------------------------------------
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_ai_patients;
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_au_patients;
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_ad_patients;
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_ai_doctors;
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_au_doctors;
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_ad_doctors;
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_ai_prescriptions;
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_au_prescriptions;
-DROP TRIGGER IF EXISTS rx_audit_db.trg_te_ad_prescriptions;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_ai_patients;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_au_patients;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_ad_patients;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_ai_doctors;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_au_doctors;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_ad_doctors;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_ai_prescriptions;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_au_prescriptions;
+DROP TRIGGER IF EXISTS rx_audit_db.trg_ad_prescriptions;
 
-DROP TRIGGER IF EXISTS demo_inventory_db.trg_te_ai_warehouses;
-DROP TRIGGER IF EXISTS demo_inventory_db.trg_te_au_warehouses;
-DROP TRIGGER IF EXISTS demo_inventory_db.trg_te_ad_warehouses;
-DROP TRIGGER IF EXISTS demo_inventory_db.trg_te_ai_items;
-DROP TRIGGER IF EXISTS demo_inventory_db.trg_te_au_items;
-DROP TRIGGER IF EXISTS demo_inventory_db.trg_te_ad_items;
+DROP TRIGGER IF EXISTS demo_inventory_db.trg_ai_warehouses;
+DROP TRIGGER IF EXISTS demo_inventory_db.trg_au_warehouses;
+DROP TRIGGER IF EXISTS demo_inventory_db.trg_ad_warehouses;
+DROP TRIGGER IF EXISTS demo_inventory_db.trg_ai_items;
+DROP TRIGGER IF EXISTS demo_inventory_db.trg_au_items;
+DROP TRIGGER IF EXISTS demo_inventory_db.trg_ad_items;
 
 DELIMITER //
 
 -- rx_audit_db.patients triggers
-CREATE TRIGGER rx_audit_db.trg_te_ai_patients
+CREATE TRIGGER rx_audit_db.trg_ai_patients
 AFTER INSERT ON rx_audit_db.patients
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'patients', CAST(NEW.patient_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('patient_id', NEW.patient_id, 'full_name', NEW.full_name, 'date_of_birth', NEW.date_of_birth, 'allergies', NEW.allergies), 'INSERT', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'patients', CAST(NEW.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', NEW.patient_id, 'full_name', NEW.full_name, 'date_of_birth', NEW.date_of_birth, 'allergies', NEW.allergies), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER rx_audit_db.trg_te_au_patients
+CREATE TRIGGER rx_audit_db.trg_au_patients
 AFTER UPDATE ON rx_audit_db.patients
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'patients', CAST(NEW.patient_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('patient_id', NEW.patient_id, 'full_name', NEW.full_name, 'date_of_birth', NEW.date_of_birth, 'allergies', NEW.allergies), 'UPDATE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'patients', CAST(NEW.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', NEW.patient_id, 'full_name', NEW.full_name, 'date_of_birth', NEW.date_of_birth, 'allergies', NEW.allergies), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER rx_audit_db.trg_te_ad_patients
+CREATE TRIGGER rx_audit_db.trg_ad_patients
 AFTER DELETE ON rx_audit_db.patients
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'patients', CAST(OLD.patient_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('patient_id', OLD.patient_id, 'full_name', OLD.full_name, 'date_of_birth', OLD.date_of_birth, 'allergies', OLD.allergies), 'DELETE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'patients', CAST(OLD.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', OLD.patient_id, 'full_name', OLD.full_name, 'date_of_birth', OLD.date_of_birth, 'allergies', OLD.allergies), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
 -- rx_audit_db.doctors triggers
-CREATE TRIGGER rx_audit_db.trg_te_ai_doctors
+CREATE TRIGGER rx_audit_db.trg_ai_doctors
 AFTER INSERT ON rx_audit_db.doctors
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'doctors', CAST(NEW.doctor_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('doctor_id', NEW.doctor_id, 'full_name', NEW.full_name, 'license_no', NEW.license_no, 'specialty', NEW.specialty), 'INSERT', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'doctors', CAST(NEW.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', NEW.doctor_id, 'full_name', NEW.full_name, 'license_no', NEW.license_no, 'specialty', NEW.specialty), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER rx_audit_db.trg_te_au_doctors
+CREATE TRIGGER rx_audit_db.trg_au_doctors
 AFTER UPDATE ON rx_audit_db.doctors
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'doctors', CAST(NEW.doctor_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('doctor_id', NEW.doctor_id, 'full_name', NEW.full_name, 'license_no', NEW.license_no, 'specialty', NEW.specialty), 'UPDATE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'doctors', CAST(NEW.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', NEW.doctor_id, 'full_name', NEW.full_name, 'license_no', NEW.license_no, 'specialty', NEW.specialty), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER rx_audit_db.trg_te_ad_doctors
+CREATE TRIGGER rx_audit_db.trg_ad_doctors
 AFTER DELETE ON rx_audit_db.doctors
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'doctors', CAST(OLD.doctor_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('doctor_id', OLD.doctor_id, 'full_name', OLD.full_name, 'license_no', OLD.license_no, 'specialty', OLD.specialty), 'DELETE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'doctors', CAST(OLD.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', OLD.doctor_id, 'full_name', OLD.full_name, 'license_no', OLD.license_no, 'specialty', OLD.specialty), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
 -- rx_audit_db.prescriptions triggers
-CREATE TRIGGER rx_audit_db.trg_te_ai_prescriptions
+CREATE TRIGGER rx_audit_db.trg_ai_prescriptions
 AFTER INSERT ON rx_audit_db.prescriptions
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'prescriptions', CAST(NEW.prescription_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('prescription_id', NEW.prescription_id, 'patient_id', NEW.patient_id, 'doctor_id', NEW.doctor_id, 'drug_name', NEW.drug_name, 'dosage', NEW.dosage, 'frequency', NEW.frequency, 'status', NEW.status, 'notes', NEW.notes), 'INSERT', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'prescriptions', CAST(NEW.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', NEW.prescription_id, 'patient_id', NEW.patient_id, 'doctor_id', NEW.doctor_id, 'drug_name', NEW.drug_name, 'dosage', NEW.dosage, 'frequency', NEW.frequency, 'status', NEW.status, 'notes', NEW.notes), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER rx_audit_db.trg_te_au_prescriptions
+CREATE TRIGGER rx_audit_db.trg_au_prescriptions
 AFTER UPDATE ON rx_audit_db.prescriptions
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'prescriptions', CAST(NEW.prescription_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('prescription_id', NEW.prescription_id, 'patient_id', NEW.patient_id, 'doctor_id', NEW.doctor_id, 'drug_name', NEW.drug_name, 'dosage', NEW.dosage, 'frequency', NEW.frequency, 'status', NEW.status, 'notes', NEW.notes), 'UPDATE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'prescriptions', CAST(NEW.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', NEW.prescription_id, 'patient_id', NEW.patient_id, 'doctor_id', NEW.doctor_id, 'drug_name', NEW.drug_name, 'dosage', NEW.dosage, 'frequency', NEW.frequency, 'status', NEW.status, 'notes', NEW.notes), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER rx_audit_db.trg_te_ad_prescriptions
+CREATE TRIGGER rx_audit_db.trg_ad_prescriptions
 AFTER DELETE ON rx_audit_db.prescriptions
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'prescriptions', CAST(OLD.prescription_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('prescription_id', OLD.prescription_id, 'patient_id', OLD.patient_id, 'doctor_id', OLD.doctor_id, 'drug_name', OLD.drug_name, 'dosage', OLD.dosage, 'frequency', OLD.frequency, 'status', OLD.status, 'notes', OLD.notes), 'DELETE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('rx_audit_db', 'prescriptions', CAST(OLD.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', OLD.prescription_id, 'patient_id', OLD.patient_id, 'doctor_id', OLD.doctor_id, 'drug_name', OLD.drug_name, 'dosage', OLD.dosage, 'frequency', OLD.frequency, 'status', OLD.status, 'notes', OLD.notes), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
 -- demo_inventory_db.warehouses triggers
-CREATE TRIGGER demo_inventory_db.trg_te_ai_warehouses
+CREATE TRIGGER demo_inventory_db.trg_ai_warehouses
 AFTER INSERT ON demo_inventory_db.warehouses
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'warehouses', CAST(NEW.warehouse_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('warehouse_id', NEW.warehouse_id, 'code', NEW.code, 'location', NEW.location), 'INSERT', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('demo_inventory_db', 'warehouses', CAST(NEW.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', NEW.warehouse_id, 'code', NEW.code, 'location', NEW.location), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER demo_inventory_db.trg_te_au_warehouses
+CREATE TRIGGER demo_inventory_db.trg_au_warehouses
 AFTER UPDATE ON demo_inventory_db.warehouses
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'warehouses', CAST(NEW.warehouse_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('warehouse_id', NEW.warehouse_id, 'code', NEW.code, 'location', NEW.location), 'UPDATE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('demo_inventory_db', 'warehouses', CAST(NEW.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', NEW.warehouse_id, 'code', NEW.code, 'location', NEW.location), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER demo_inventory_db.trg_te_ad_warehouses
+CREATE TRIGGER demo_inventory_db.trg_ad_warehouses
 AFTER DELETE ON demo_inventory_db.warehouses
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'warehouses', CAST(OLD.warehouse_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('warehouse_id', OLD.warehouse_id, 'code', OLD.code, 'location', OLD.location), 'DELETE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('demo_inventory_db', 'warehouses', CAST(OLD.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', OLD.warehouse_id, 'code', OLD.code, 'location', OLD.location), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
 -- demo_inventory_db.items triggers
-CREATE TRIGGER demo_inventory_db.trg_te_ai_items
+CREATE TRIGGER demo_inventory_db.trg_ai_items
 AFTER INSERT ON demo_inventory_db.items
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'items', CAST(NEW.item_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('item_id', NEW.item_id, 'warehouse_id', NEW.warehouse_id, 'sku', NEW.sku, 'item_name', NEW.item_name, 'stock', NEW.stock, 'unit_price', NEW.unit_price), 'INSERT', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('demo_inventory_db', 'items', CAST(NEW.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', NEW.item_id, 'warehouse_id', NEW.warehouse_id, 'sku', NEW.sku, 'item_name', NEW.item_name, 'stock', NEW.stock, 'unit_price', NEW.unit_price), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER demo_inventory_db.trg_te_au_items
+CREATE TRIGGER demo_inventory_db.trg_au_items
 AFTER UPDATE ON demo_inventory_db.items
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'items', CAST(NEW.item_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('item_id', NEW.item_id, 'warehouse_id', NEW.warehouse_id, 'sku', NEW.sku, 'item_name', NEW.item_name, 'stock', NEW.stock, 'unit_price', NEW.unit_price), 'UPDATE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('demo_inventory_db', 'items', CAST(NEW.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', NEW.item_id, 'warehouse_id', NEW.warehouse_id, 'sku', NEW.sku, 'item_name', NEW.item_name, 'stock', NEW.stock, 'unit_price', NEW.unit_price), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER demo_inventory_db.trg_te_ad_items
+CREATE TRIGGER demo_inventory_db.trg_ad_items
 AFTER DELETE ON demo_inventory_db.items
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'items', CAST(OLD.item_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('item_id', OLD.item_id, 'warehouse_id', OLD.warehouse_id, 'sku', OLD.sku, 'item_name', OLD.item_name, 'stock', OLD.stock, 'unit_price', OLD.unit_price), 'DELETE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('demo_inventory_db', 'items', CAST(OLD.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', OLD.item_id, 'warehouse_id', OLD.warehouse_id, 'sku', OLD.sku, 'item_name', OLD.item_name, 'stock', OLD.stock, 'unit_price', OLD.unit_price), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
 DELIMITER ;
 
 -- ----------------------------------------------------------------------------
 -- 5. Seed Realistic Multi-Step Temporal History (Idempotent)
 -- ----------------------------------------------------------------------------
-DROP PROCEDURE IF EXISTS temporal_engine._sp_run_demo_seed;
+DROP PROCEDURE IF EXISTS temporal._sp_seed;
 
 DELIMITER //
 
-CREATE PROCEDURE temporal_engine._sp_run_demo_seed()
+CREATE PROCEDURE temporal._sp_seed()
 BEGIN
   DECLARE v_rx_count INT DEFAULT 0;
   DECLARE v_inv_count INT DEFAULT 0;
@@ -227,10 +220,10 @@ BEGIN
   SELECT COUNT(*) INTO v_rx_count FROM rx_audit_db.patients;
   SELECT COUNT(*) INTO v_inv_count FROM demo_inventory_db.warehouses;
 
-  SET @temporal_branch = 'main';
+  SET @branch = 'main';
 
   IF v_rx_count = 0 THEN
-    SET @temporal_actor = 'seed_registrar';
+    SET @actor = 'seed_registrar';
     INSERT INTO rx_audit_db.patients (full_name, date_of_birth, allergies) VALUES
       ('Ananya Sharma',   '1988-04-12', 'Penicillin'),
       ('Vikram Nair',     '1975-09-23', NULL),
@@ -242,7 +235,7 @@ BEGIN
       ('Dr. Siddharth Sen', 'MED-IN-7731', 'Cardiology'),
       ('Dr. Priya Menon',   'MED-IN-5589', 'Pulmonology');
 
-    SET @temporal_actor = 'dr_kavita_rao';
+    SET @actor = 'dr_kavita_rao';
     INSERT INTO rx_audit_db.prescriptions (patient_id, doctor_id, drug_name, dosage, frequency, status, notes) VALUES
       (1, 1, 'Azithromycin',  '500mg', 'Once daily for 5 days', 'ACTIVE', 'Avoid beta-lactams due to allergy'),
       (2, 2, 'Atorvastatin',  '20mg',  'Once nightly',          'ACTIVE', 'Baseline lipid panel ordered'),
@@ -251,7 +244,7 @@ BEGIN
   END IF;
 
   IF v_inv_count = 0 THEN
-    SET @temporal_actor = 'inv_manager';
+    SET @actor = 'inv_manager';
     INSERT INTO demo_inventory_db.warehouses (code, location) VALUES
       ('BLR-CENTRAL', 'Bengaluru Logistics Hub'),
       ('HYD-NORTH',   'Hyderabad Pharma Depot');
@@ -268,7 +261,7 @@ BEGIN
     DO SLEEP(0.06);
 
     IF v_rx_count = 0 THEN
-      SET @temporal_actor = 'dr_siddharth_sen';
+      SET @actor = 'dr_siddharth_sen';
       UPDATE rx_audit_db.prescriptions
          SET dosage = '40mg',
              notes  = 'Titrated up after follow-up LDL result'
@@ -276,7 +269,7 @@ BEGIN
     END IF;
 
     IF v_inv_count = 0 THEN
-      SET @temporal_actor = 'warehouse_ops';
+      SET @actor = 'warehouse_ops';
       UPDATE demo_inventory_db.items
          SET stock = 115
        WHERE sku = 'MED-AZI-500';
@@ -285,7 +278,7 @@ BEGIN
     DO SLEEP(0.06);
 
     -- Create a sample review branch off main at this historical cutover point
-    INSERT IGNORE INTO temporal_engine.branches (
+    INSERT IGNORE INTO temporal.branches (
       db_name, branch_id, parent_branch_id, base_timestamp, status, created_by
     ) VALUES (
       'rx_audit_db', 'clinical_review', 'main', CURRENT_TIMESTAMP(6), 'ACTIVE', 'dr_kavita_rao'
@@ -294,7 +287,7 @@ BEGIN
     DO SLEEP(0.06);
 
     IF v_rx_count = 0 THEN
-      SET @temporal_actor = 'pharmacist_gowtham';
+      SET @actor = 'pharmacist_gowtham';
       UPDATE rx_audit_db.prescriptions
          SET status = 'DISPENSED',
              notes  = 'Dispensed 5-day course; patient counselled'
@@ -305,17 +298,17 @@ BEGIN
     END IF;
 
     IF v_inv_count = 0 THEN
-      SET @temporal_actor = 'warehouse_auditor';
+      SET @actor = 'warehouse_auditor';
       DELETE FROM demo_inventory_db.items
        WHERE sku = 'TMP-OBS-001';
     END IF;
   END IF;
 
-  SET @temporal_actor  = NULL;
-  SET @temporal_branch = NULL;
+  SET @actor  = NULL;
+  SET @branch = NULL;
 END //
 
 DELIMITER ;
 
-CALL temporal_engine._sp_run_demo_seed();
-DROP PROCEDURE IF EXISTS temporal_engine._sp_run_demo_seed;
+CALL temporal._sp_seed();
+DROP PROCEDURE IF EXISTS temporal._sp_seed;

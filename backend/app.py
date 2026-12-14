@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin, ORM-free HTTP/JSON API server and static UI host for temporal_engine."""
+"""Thin, ORM-free HTTP/JSON API server and static UI host for temporal."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ import db as db_mod  # noqa: E402
 
 
 FRONTEND_DIR = BACKEND_DIR.parent / "frontend"
-SYSTEM_SCHEMAS = ("temporal_engine", "mysql", "information_schema", "performance_schema", "sys")
+SYSTEM_SCHEMAS = ("temporal", "mysql", "information_schema", "performance_schema", "sys")
 MAX_REQUEST_BODY_BYTES = 1_048_576
 ROW_PREVIEW_LIMIT = 250
 TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$")
@@ -331,14 +331,14 @@ class TemporalHandler(BaseHTTPRequestHandler):
             cur.execute("SELECT VERSION(), CURRENT_TIMESTAMP(6)")
             ver, now_ts = cur.fetchone()
             procs = db_mod.get_installed_procedure_specs(cur)
-            branch_proc, _ = _pick_proc(procs, ("sp_create_branch", "sp_branch_create"))
-            branch_close_proc, _ = _pick_proc(procs, ("sp_close_branch",))
-            branch_list_proc, _ = _pick_proc(procs, ("sp_list_branches",))
-            branch_write_proc, _ = _pick_proc(procs, ("sp_record_branch_change",))
-            diff_proc, _ = _pick_proc(procs, ("sp_diff_branches", "sp_branch_diff", "sp_diff"))
-            merge_proc, _ = _pick_proc(procs, ("sp_merge_branch", "sp_branch_merge", "sp_merge"))
-            conflicts_list_proc, _ = _pick_proc(procs, ("sp_list_conflicts",))
-            resolve_proc, _ = _pick_proc(procs, ("sp_resolve_conflict", "sp_resolve_merge_conflict"))
+            branch_proc, _ = _pick_proc(procs, ("sp_branch",))
+            branch_close_proc, _ = _pick_proc(procs, ("sp_branch_close",))
+            branch_list_proc, _ = _pick_proc(procs, ("sp_branches",))
+            branch_write_proc, _ = _pick_proc(procs, ("sp_branch_write",))
+            diff_proc, _ = _pick_proc(procs, ("sp_diff",))
+            merge_proc, _ = _pick_proc(procs, ("sp_merge",))
+            conflicts_list_proc, _ = _pick_proc(procs, ("sp_conflicts",))
+            resolve_proc, _ = _pick_proc(procs, ("sp_resolve",))
 
             self._send_json(
                 HTTPStatus.OK,
@@ -348,14 +348,14 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     "server_time": db_mod.serialize_value(now_ts),
                     "installed_procedures": sorted(procs.keys()),
                     "capabilities": {
-                        "core_temporal_engine": all(
+                        "core_temporal": all(
                             p in procs
                             for p in (
-                                "sp_init_database",
-                                "sp_generate_attach_sql",
-                                "sp_time_travel",
-                                "sp_record_timeline",
-                                "sp_verify_audit_chain",
+                                "sp_init_db",
+                                "sp_attach",
+                                "sp_as_of",
+                                "sp_history",
+                                "sp_verify",
                             )
                         ),
                         "branch_create": branch_proc,
@@ -375,7 +375,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             cur.execute(
                 """
                 SELECT db_name, table_name, pk_column, registered_at
-                  FROM temporal_engine.registered_tables
+                  FROM temporal.tables_reg
                  ORDER BY db_name ASC, table_name ASC
                 """
             )
@@ -436,10 +436,10 @@ class TemporalHandler(BaseHTTPRequestHandler):
             raise ValueError("'db_name' and 'table_name' are required")
 
         with db_mod.connection_scope() as (conn, cur):
-            sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_generate_attach_sql", (db_name, table_name))
+            sets = db_mod.call_proc_dicts(cur, "temporal.sp_attach", (db_name, table_name))
             statements = sorted((row["step_order"], row["sql_statement"]) for s in sets for row in s)
             if not statements:
-                raise RuntimeError(f"No DDL returned by sp_generate_attach_sql for {db_name}.{table_name}")
+                raise RuntimeError(f"No DDL returned by sp_attach for {db_name}.{table_name}")
             for step_order, sql_stmt in statements:
                 try:
                     cur.execute(sql_stmt)
@@ -502,14 +502,14 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 )
             else:
                 sets = db_mod.call_proc_dicts(
-                    cur, "temporal_engine.sp_time_travel", (db_name, table_name, branch_id, None)
+                    cur, "temporal.sp_as_of", (db_name, table_name, branch_id, None)
                 )
                 tt_rows = sets[0] if sets else []
                 truncated = len(tt_rows) > ROW_PREVIEW_LIMIT
                 self._send_json(
                     HTTPStatus.OK,
                     {
-                        "source": "sp_time_travel",
+                        "source": "sp_as_of",
                         "db_name": db_name,
                         "table_name": table_name,
                         "branch_id": branch_id,
@@ -593,13 +593,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
             if branch_id != "main":
                 procs = db_mod.get_installed_procedure_specs(cur)
-                proc_name, param_specs = _pick_proc(procs, ("sp_record_branch_change",))
+                proc_name, param_specs = _pick_proc(procs, ("sp_branch_write",))
                 if not proc_name:
                     self._send_json(
                         HTTPStatus.NOT_IMPLEMENTED,
                         {
-                            "error": "sp_record_branch_change is not installed yet (awaiting Farhan's 04_branch_sps.sql).",
-                            "missing_procedure": "sp_record_branch_change",
+                            "error": "sp_branch_write is not installed yet (awaiting Farhan's 04_branches.sql).",
+                            "missing_procedure": "sp_branch_write",
                         },
                     )
                     return
@@ -622,7 +622,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                         },
                         (db_name, table_name, branch_id, entity_pk, "INSERT", _dumps_json_exact(snapshot), actor),
                     )
-                    db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+                    db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
                     conn.commit()
                     self._send_json(HTTPStatus.CREATED, {"inserted_pk": entity_pk, "branch_id": branch_id})
                     return
@@ -648,7 +648,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     cur.execute(
                         """
                         SELECT COALESCE(MAX(CAST(entity_pk AS UNSIGNED)), 0)
-                          FROM temporal_engine.audit_ledger
+                          FROM temporal.ledger
                          WHERE db_name = %s AND table_name = %s AND entity_pk REGEXP '^[0-9]+$'
                         """,
                         (db_name, table_name),
@@ -671,7 +671,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                         },
                         (db_name, table_name, branch_id, entity_pk, "INSERT", _dumps_json_exact(snapshot), actor),
                     )
-                    db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+                    db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
                     conn.commit()
                 finally:
                     try:
@@ -685,7 +685,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             if not cleaned_cols:
                 raise ValueError("At least one column value is required for INSERT")
 
-            cur.execute("SET @temporal_actor = %s, @temporal_branch = %s", (actor, branch_id))
+            cur.execute("SET @actor = %s, @branch = %s", (actor, branch_id))
             col_sql = ", ".join(db_mod.quote_ident(c) for c in cleaned_cols)
             ph_sql = ", ".join(["%s"] * len(cleaned_vals))
             sql = f"INSERT INTO {db_mod.quote_ident(db_name)}.{db_mod.quote_ident(table_name)} ({col_sql}) VALUES ({ph_sql})"
@@ -717,24 +717,24 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
             if branch_id != "main":
                 procs = db_mod.get_installed_procedure_specs(cur)
-                proc_name, param_specs = _pick_proc(procs, ("sp_record_branch_change",))
+                proc_name, param_specs = _pick_proc(procs, ("sp_branch_write",))
                 if not proc_name:
                     self._send_json(
                         HTTPStatus.NOT_IMPLEMENTED,
                         {
-                            "error": "sp_record_branch_change is not installed yet (awaiting Farhan's 04_branch_sps.sql).",
-                            "missing_procedure": "sp_record_branch_change",
+                            "error": "sp_branch_write is not installed yet (awaiting Farhan's 04_branches.sql).",
+                            "missing_procedure": "sp_branch_write",
                         },
                     )
                     return
 
                 sets = db_mod.call_proc_dicts(
-                    cur, "temporal_engine.sp_time_travel", (db_name, table_name, branch_id, None)
+                    cur, "temporal.sp_as_of", (db_name, table_name, branch_id, None)
                 )
                 base_row: dict[str, Any] | None = None
                 for r in (sets[0] if sets else []):
-                    if str(r.get("entity_pk")) == str(pk_value) and isinstance(r.get("row_data"), dict):
-                        base_row = dict(r["row_data"])
+                    if str(r.get(pk_col)) == str(pk_value):
+                        base_row = {k: v for k, v in r.items() if k in meta_by_name}
                         break
                 if base_row is None:
                     raise LookupError(f"Row {pk_col}={pk_value} does not exist on branch '{branch_id}'")
@@ -758,12 +758,12 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     },
                     (db_name, table_name, branch_id, str(pk_value), "UPDATE", snap_json, actor),
                 )
-                db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+                db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
                 conn.commit()
                 self._send_json(HTTPStatus.OK, {"updated_rows": 1, "pk_value": pk_value, "branch_id": branch_id})
                 return
 
-            cur.execute("SET @temporal_actor = %s, @temporal_branch = %s", (actor, branch_id))
+            cur.execute("SET @actor = %s, @branch = %s", (actor, branch_id))
             set_sql = ", ".join(f"{db_mod.quote_ident(c)} = %s" for c in cols)
             sql = (
                 f"UPDATE {db_mod.quote_ident(db_name)}.{db_mod.quote_ident(table_name)} "
@@ -787,22 +787,22 @@ class TemporalHandler(BaseHTTPRequestHandler):
             pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
             if branch_id != "main":
                 procs = db_mod.get_installed_procedure_specs(cur)
-                proc_name, param_specs = _pick_proc(procs, ("sp_record_branch_change",))
+                proc_name, param_specs = _pick_proc(procs, ("sp_branch_write",))
                 if not proc_name:
                     self._send_json(
                         HTTPStatus.NOT_IMPLEMENTED,
                         {
-                            "error": "sp_record_branch_change is not installed yet (awaiting Farhan's 04_branch_sps.sql).",
-                            "missing_procedure": "sp_record_branch_change",
+                            "error": "sp_branch_write is not installed yet (awaiting Farhan's 04_branches.sql).",
+                            "missing_procedure": "sp_branch_write",
                         },
                     )
                     return
 
                 sets = db_mod.call_proc_dicts(
-                    cur, "temporal_engine.sp_time_travel", (db_name, table_name, branch_id, None)
+                    cur, "temporal.sp_as_of", (db_name, table_name, branch_id, None)
                 )
                 exists_on_branch = any(
-                    str(r.get("entity_pk")) == str(pk_value) for r in (sets[0] if sets else [])
+                    str(r.get(pk_col)) == str(pk_value) for r in (sets[0] if sets else [])
                 )
                 if not exists_on_branch:
                     raise LookupError(f"Row {pk_col}={pk_value} does not exist on branch '{branch_id}'")
@@ -821,12 +821,12 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     },
                     (db_name, table_name, branch_id, str(pk_value), "DELETE", None, actor),
                 )
-                db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+                db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
                 conn.commit()
                 self._send_json(HTTPStatus.OK, {"deleted_rows": 1, "pk_value": pk_value, "branch_id": branch_id})
                 return
 
-            cur.execute("SET @temporal_actor = %s, @temporal_branch = %s", (actor, branch_id))
+            cur.execute("SET @actor = %s, @branch = %s", (actor, branch_id))
             sql = (
                 f"DELETE FROM {db_mod.quote_ident(db_name)}.{db_mod.quote_ident(table_name)} "
                 f"WHERE {db_mod.quote_ident(pk_col)} = %s"
@@ -857,8 +857,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
         with db_mod.connection_scope() as (_conn, cur):
             pk_col = db_mod.validate_registered_table(cur, db_name, table_name)
+            columns = db_mod.get_table_columns(cur, db_name, table_name)
             sets = db_mod.call_proc_dicts(
-                cur, "temporal_engine.sp_time_travel", (db_name, table_name, branch_id, target_ts)
+                cur, "temporal.sp_as_of", (db_name, table_name, branch_id, target_ts)
             )
             rows = sets[0] if sets else []
             self._send_json(
@@ -869,6 +870,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     "branch_id": branch_id,
                     "target_ts": target_ts,
                     "pk_column": pk_col,
+                    "columns": columns,
                     "rows": rows,
                 },
             )
@@ -884,7 +886,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
         with db_mod.connection_scope() as (_conn, cur):
             db_mod.validate_registered_table(cur, db_name, table_name)
             sets = db_mod.call_proc_dicts(
-                cur, "temporal_engine.sp_record_timeline", (db_name, table_name, entity_pk, branch_id)
+                cur, "temporal.sp_history", (db_name, table_name, entity_pk, branch_id)
             )
             intervals = sets[0] if sets else []
             self._send_json(
@@ -904,7 +906,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             raise ValueError("Query parameter 'db' is required")
 
         with db_mod.connection_scope() as (_conn, cur):
-            sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_verify_audit_chain", (db_name,))
+            sets = db_mod.call_proc_dicts(cur, "temporal.sp_verify", (db_name,))
             result = sets[0][0] if sets and sets[0] else {}
             self._send_json(HTTPStatus.OK, result)
 
@@ -921,7 +923,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     """
                     SELECT ledger_id, db_name, table_name, entity_pk, branch_id,
                            row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash
-                      FROM temporal_engine.audit_ledger
+                      FROM temporal.ledger
                      WHERE db_name = %s AND table_name = %s
                      ORDER BY ledger_id DESC
                      LIMIT %s
@@ -933,7 +935,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     """
                     SELECT ledger_id, db_name, table_name, entity_pk, branch_id,
                            row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash
-                      FROM temporal_engine.audit_ledger
+                      FROM temporal.ledger
                      WHERE db_name = %s
                      ORDER BY ledger_id DESC
                      LIMIT %s
@@ -951,17 +953,17 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
         with db_mod.connection_scope() as (_conn, cur):
             procs = db_mod.get_installed_procedure_specs(cur)
-            if "sp_list_branches" in procs:
+            if "sp_branches" in procs:
                 call_args = _bind_proc_args(
-                    "sp_list_branches", procs["sp_list_branches"], {"p_db_name": db_name}, (db_name,)
+                    "sp_branches", procs["sp_branches"], {"p_db_name": db_name}, (db_name,)
                 )
-                sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_list_branches", call_args)
+                sets = db_mod.call_proc_dicts(cur, "temporal.sp_branches", call_args)
                 branches = sets[0] if sets else []
             else:
                 cur.execute(
                     """
                     SELECT db_name, branch_id, parent_branch_id, base_timestamp, status, created_by, created_at
-                      FROM temporal_engine.branches
+                      FROM temporal.branches
                      WHERE db_name = %s
                      ORDER BY created_at ASC, branch_id ASC
                     """,
@@ -978,14 +980,14 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
         with db_mod.connection_scope() as (_conn, cur):
             procs = db_mod.get_installed_procedure_specs(cur)
-            if "sp_list_conflicts" in procs:
+            if "sp_conflicts" in procs:
                 call_args = _bind_proc_args(
-                    "sp_list_conflicts",
-                    procs["sp_list_conflicts"],
+                    "sp_conflicts",
+                    procs["sp_conflicts"],
                     {"p_db_name": db_name, "p_table_name": None, "p_status": None},
                     (db_name, None, None),
                 )
-                sets = db_mod.call_proc_dicts(cur, "temporal_engine.sp_list_conflicts", call_args)
+                sets = db_mod.call_proc_dicts(cur, "temporal.sp_conflicts", call_args)
                 conflicts = sets[0] if sets else []
             else:
                 cur.execute(
@@ -993,7 +995,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     SELECT conflict_id, db_name, table_name, source_branch, target_branch,
                            entity_pk, base_snapshot, source_snapshot, target_snapshot,
                            status, resolution_choice, detected_at, resolved_at
-                      FROM temporal_engine.merge_conflicts
+                      FROM temporal.conflicts
                      WHERE db_name = %s
                      ORDER BY detected_at DESC, conflict_id DESC
                     """,
@@ -1013,13 +1015,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
         with db_mod.connection_scope() as (conn, cur):
             procs = db_mod.get_installed_procedure_specs(cur)
-            proc_name, param_specs = _pick_proc(procs, ("sp_create_branch", "sp_branch_create"))
+            proc_name, param_specs = _pick_proc(procs, ("sp_branch",))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
                     {
-                        "error": "sp_create_branch is not installed in temporal_engine yet (awaiting Farhan's 04_branch_sps.sql).",
-                        "missing_procedure": "sp_create_branch",
+                        "error": "sp_branch is not installed in temporal yet (awaiting Farhan's 04_branches.sql).",
+                        "missing_procedure": "sp_branch",
                     },
                 )
                 return
@@ -1036,7 +1038,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             call_args = _bind_proc_args(
                 proc_name, param_specs, args_map, (db_name, branch_id, parent_branch, created_by)
             )
-            sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+            sets = db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.CREATED, {"procedure": proc_name, "results": sets})
 
@@ -1048,13 +1050,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
         with db_mod.connection_scope() as (conn, cur):
             procs = db_mod.get_installed_procedure_specs(cur)
-            proc_name, param_specs = _pick_proc(procs, ("sp_close_branch",))
+            proc_name, param_specs = _pick_proc(procs, ("sp_branch_close",))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
                     {
-                        "error": "sp_close_branch is not installed in temporal_engine yet (awaiting Farhan's 04_branch_sps.sql).",
-                        "missing_procedure": "sp_close_branch",
+                        "error": "sp_branch_close is not installed in temporal yet (awaiting Farhan's 04_branches.sql).",
+                        "missing_procedure": "sp_branch_close",
                     },
                 )
                 return
@@ -1065,7 +1067,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 {"p_db_name": db_name, "p_branch_id": branch_id},
                 (db_name, branch_id),
             )
-            sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+            sets = db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.OK, {"procedure": proc_name, "results": sets})
 
@@ -1079,13 +1081,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
         with db_mod.connection_scope() as (_conn, cur):
             procs = db_mod.get_installed_procedure_specs(cur)
-            proc_name, param_specs = _pick_proc(procs, ("sp_branch_diff", "sp_diff_branches", "sp_diff"))
+            proc_name, param_specs = _pick_proc(procs, ("sp_diff",))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
                     {
-                        "error": "Branch diff stored procedure is not installed in temporal_engine yet (awaiting Farhan's 05_diff_merge_sps.sql).",
-                        "missing_procedure": "sp_branch_diff",
+                        "error": "sp_diff is not installed in temporal yet (awaiting Farhan's 05_merge.sql).",
+                        "missing_procedure": "sp_diff",
                     },
                 )
                 return
@@ -1099,7 +1101,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             call_args = _bind_proc_args(
                 proc_name, param_specs, args_map, (db_name, table_name, source_branch, target_branch)
             )
-            sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+            sets = db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
             self._send_json(HTTPStatus.OK, {"procedure": proc_name, "rows": sets[0] if sets else []})
 
     def _handle_merge_branch(self, body: dict[str, Any]) -> None:
@@ -1113,13 +1115,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
         with db_mod.connection_scope() as (conn, cur):
             procs = db_mod.get_installed_procedure_specs(cur)
-            proc_name, param_specs = _pick_proc(procs, ("sp_merge_branch", "sp_branch_merge", "sp_merge"))
+            proc_name, param_specs = _pick_proc(procs, ("sp_merge",))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
                     {
-                        "error": "sp_merge_branch is not installed in temporal_engine yet (awaiting Farhan's 05_diff_merge_sps.sql).",
-                        "missing_procedure": "sp_merge_branch",
+                        "error": "sp_merge is not installed in temporal yet (awaiting Farhan's 05_merge.sql).",
+                        "missing_procedure": "sp_merge",
                     },
                 )
                 return
@@ -1135,7 +1137,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             call_args = _bind_proc_args(
                 proc_name, param_specs, args_map, (db_name, table_name, source_branch, target_branch, acted_by)
             )
-            sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+            sets = db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.OK, {"procedure": proc_name, "results": sets})
 
@@ -1164,13 +1166,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
         with db_mod.connection_scope() as (conn, cur):
             procs = db_mod.get_installed_procedure_specs(cur)
-            proc_name, param_specs = _pick_proc(procs, ("sp_resolve_conflict", "sp_resolve_merge_conflict"))
+            proc_name, param_specs = _pick_proc(procs, ("sp_resolve",))
             if not proc_name:
                 self._send_json(
                     HTTPStatus.NOT_IMPLEMENTED,
                     {
-                        "error": "sp_resolve_conflict is not installed in temporal_engine yet (awaiting Farhan's 05_diff_merge_sps.sql).",
-                        "missing_procedure": "sp_resolve_conflict",
+                        "error": "sp_resolve is not installed in temporal yet (awaiting Farhan's 05_merge.sql).",
+                        "missing_procedure": "sp_resolve",
                     },
                 )
                 return
@@ -1185,7 +1187,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             call_args = _bind_proc_args(
                 proc_name, param_specs, args_map, (int(conflict_id), choice, manual_str, acted_by)
             )
-            sets = db_mod.call_proc_dicts(cur, f"temporal_engine.{proc_name}", call_args)
+            sets = db_mod.call_proc_dicts(cur, f"temporal.{proc_name}", call_args)
             conn.commit()
             self._send_json(HTTPStatus.OK, {"procedure": proc_name, "results": sets})
 

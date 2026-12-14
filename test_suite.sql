@@ -4,8 +4,8 @@
 -- Dialect: MySQL 8.0+ (InnoDB)
 -- ============================================================================
 -- Prerequisites:
---   01_engine_schema.sql, 02_engine_triggers_hash.sql,
---   03_engine_time_travel_attach.sql, and 06_seed.sql executed.
+--   01_schema.sql, 02_triggers.sql,
+--   03_time_travel.sql, and 06_seed.sql executed.
 -- Usage:
 --   Execute this script via MySQL client or Python runner.
 --   Outputs a pass/fail table and raises SQLSTATE '45000' if any check fails.
@@ -41,35 +41,35 @@ CREATE TABLE IF NOT EXISTS qa_very_long_table_name_for_mysql_identifier_boundary
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Attach triggers to qa_records cleanly for live DML tests
-CALL temporal_engine.sp_init_database('qa_temporal_db');
+CALL temporal.sp_init_db('qa_temporal_db');
 
-INSERT INTO temporal_engine.registered_tables (db_name, table_name, pk_column)
+INSERT INTO temporal.tables_reg (db_name, table_name, pk_column)
 VALUES ('qa_temporal_db', 'qa_records', 'record_id')
 ON DUPLICATE KEY UPDATE pk_column = VALUES(pk_column);
 
-DROP TRIGGER IF EXISTS qa_temporal_db.trg_te_ai_qa_records;
-DROP TRIGGER IF EXISTS qa_temporal_db.trg_te_au_qa_records;
-DROP TRIGGER IF EXISTS qa_temporal_db.trg_te_ad_qa_records;
+DROP TRIGGER IF EXISTS qa_temporal_db.trg_ai_qa_records;
+DROP TRIGGER IF EXISTS qa_temporal_db.trg_au_qa_records;
+DROP TRIGGER IF EXISTS qa_temporal_db.trg_ad_qa_records;
 
 DELIMITER //
 
-CREATE TRIGGER qa_temporal_db.trg_te_ai_qa_records
+CREATE TRIGGER qa_temporal_db.trg_ai_qa_records
 AFTER INSERT ON qa_temporal_db.qa_records
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('qa_temporal_db', 'qa_records', CAST(NEW.record_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('record_id', NEW.record_id, 'title', NEW.title, 'qty', NEW.qty), 'INSERT', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('qa_temporal_db', 'qa_records', CAST(NEW.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', NEW.record_id, 'title', NEW.title, 'qty', NEW.qty), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER qa_temporal_db.trg_te_au_qa_records
+CREATE TRIGGER qa_temporal_db.trg_au_qa_records
 AFTER UPDATE ON qa_temporal_db.qa_records
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('qa_temporal_db', 'qa_records', CAST(NEW.record_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('record_id', NEW.record_id, 'title', NEW.title, 'qty', NEW.qty), 'UPDATE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('qa_temporal_db', 'qa_records', CAST(NEW.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', NEW.record_id, 'title', NEW.title, 'qty', NEW.qty), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
-CREATE TRIGGER qa_temporal_db.trg_te_ad_qa_records
+CREATE TRIGGER qa_temporal_db.trg_ad_qa_records
 AFTER DELETE ON qa_temporal_db.qa_records
 FOR EACH ROW
-INSERT INTO temporal_engine.audit_ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('qa_temporal_db', 'qa_records', CAST(OLD.record_id AS CHAR), COALESCE(NULLIF(@temporal_branch, ''), 'main'), JSON_OBJECT('record_id', OLD.record_id, 'title', OLD.title, 'qty', OLD.qty), 'DELETE', COALESCE(NULLIF(@temporal_actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
+VALUES ('qa_temporal_db', 'qa_records', CAST(OLD.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', OLD.record_id, 'title', OLD.title, 'qty', OLD.qty), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
 
 DROP PROCEDURE IF EXISTS qa_temporal_db.sp_run_qa_suite //
 
@@ -105,12 +105,12 @@ BEGIN
   );
   TRUNCATE TABLE qa_results;
 
-  -- 1. Verify temporal_engine objects exist
+  -- 1. Verify temporal objects exist
   SELECT COUNT(*)
     INTO v_count
     FROM INFORMATION_SCHEMA.TABLES
-   WHERE TABLE_SCHEMA = 'temporal_engine'
-     AND TABLE_NAME IN ('registered_tables', 'branches', 'audit_ledger', 'merge_conflicts', 'v_audit_timeline');
+   WHERE TABLE_SCHEMA = 'temporal'
+     AND TABLE_NAME IN ('tables_reg', 'branches', 'ledger', 'conflicts', 'v_timeline');
 
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
@@ -136,39 +136,39 @@ BEGIN
   -- 3. Verify seed databases have registered tables and audit rows
   SELECT COUNT(*)
     INTO v_count
-    FROM temporal_engine.registered_tables
+    FROM temporal.tables_reg
    WHERE (db_name = 'rx_audit_db' AND table_name IN ('patients', 'doctors', 'prescriptions'))
       OR (db_name = 'demo_inventory_db' AND table_name IN ('warehouses', 'items'));
 
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'Seed tables registered in temporal_engine',
+    'Seed tables registered in temporal',
     IF(v_count = 5, 'PASS', 'FAIL'),
     CONCAT('registered=', v_count, '/5')
   );
 
-  -- 4. Reject attaching to temporal_engine itself
+  -- 4. Reject attaching to temporal itself
   SET v_blocked = 0;
   BEGIN
     DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
-    CALL temporal_engine.sp_init_database('temporal_engine');
+    CALL temporal.sp_init_db('temporal');
   END;
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'sp_init_database rejects temporal_engine schema',
+    'sp_init_db rejects temporal schema',
     IF(v_blocked = 1, 'PASS', 'FAIL'),
     CONCAT('blocked=', v_blocked)
   );
 
-  -- 5. Reject missing-PK and composite-PK tables in sp_generate_attach_sql
+  -- 5. Reject missing-PK and composite-PK tables in sp_attach
   SET v_blocked = 0;
   BEGIN
     DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
-    CALL temporal_engine.sp_generate_attach_sql('qa_temporal_db', 'qa_no_pk');
+    CALL temporal.sp_attach('qa_temporal_db', 'qa_no_pk');
   END;
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'sp_generate_attach_sql rejects table without PK',
+    'sp_attach rejects table without PK',
     IF(v_blocked = 1, 'PASS', 'FAIL'),
     CONCAT('blocked=', v_blocked)
   );
@@ -176,11 +176,11 @@ BEGIN
   SET v_blocked = 0;
   BEGIN
     DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
-    CALL temporal_engine.sp_generate_attach_sql('qa_temporal_db', 'qa_composite_pk');
+    CALL temporal.sp_attach('qa_temporal_db', 'qa_composite_pk');
   END;
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'sp_generate_attach_sql rejects composite PK table',
+    'sp_attach rejects composite PK table',
     IF(v_blocked = 1, 'PASS', 'FAIL'),
     CONCAT('blocked=', v_blocked)
   );
@@ -189,14 +189,14 @@ BEGIN
   SET v_blocked = 0;
   BEGIN
     DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
-    CALL temporal_engine.sp_generate_attach_sql(
+    CALL temporal.sp_attach(
       'qa_temporal_db',
       'qa_very_long_table_name_for_mysql_identifier_boundary_check_64'
     );
   END;
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'sp_generate_attach_sql handles >54-char table name',
+    'sp_attach handles >54-char table name',
     IF(v_blocked = 0, 'PASS', 'FAIL'),
     CONCAT('blocked=', v_blocked)
   );
@@ -205,8 +205,8 @@ BEGIN
   SET v_t0 = CURRENT_TIMESTAMP(6);
   DO SLEEP(0.04);
 
-  SET @temporal_branch = 'main';
-  SET @temporal_actor  = 'qa_tester';
+  SET @branch = 'main';
+  SET @actor  = 'qa_tester';
   INSERT INTO qa_temporal_db.qa_records (title, qty) VALUES ('QA Batch Alpha', 10);
   SET v_rec_id = LAST_INSERT_ID();
   SET v_rec_pk = CAST(v_rec_id AS CHAR);
@@ -214,13 +214,13 @@ BEGIN
   SET v_t1 = CURRENT_TIMESTAMP(6);
   DO SLEEP(0.04);
 
-  SET @temporal_actor = '';
+  SET @actor = '';
   UPDATE qa_temporal_db.qa_records SET qty = 25 WHERE record_id = v_rec_id;
   DO SLEEP(0.04);
   SET v_t2 = CURRENT_TIMESTAMP(6);
   DO SLEEP(0.04);
 
-  SET @temporal_actor = 'qa_tester';
+  SET @actor = 'qa_tester';
   DELETE FROM qa_temporal_db.qa_records WHERE record_id = v_rec_id;
   DO SLEEP(0.04);
   SET v_t3 = CURRENT_TIMESTAMP(6);
@@ -228,7 +228,7 @@ BEGIN
   -- Check 3 ledger events recorded for this record_id
   SELECT COUNT(*)
     INTO v_count
-    FROM temporal_engine.audit_ledger
+    FROM temporal.ledger
    WHERE db_name = 'qa_temporal_db'
      AND table_name = 'qa_records'
      AND entity_pk = v_rec_pk;
@@ -240,10 +240,10 @@ BEGIN
     CONCAT('ledger_rows=', v_count)
   );
 
-  -- Check fallback actor when @temporal_actor is empty
+  -- Check fallback actor when @actor is empty
   SELECT acted_by
     INTO v_status
-    FROM temporal_engine.audit_ledger
+    FROM temporal.ledger
    WHERE db_name = 'qa_temporal_db'
      AND table_name = 'qa_records'
      AND entity_pk = v_rec_pk
@@ -253,12 +253,12 @@ BEGIN
 
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'Empty @temporal_actor falls back to CURRENT_USER()',
+    'Empty @actor falls back to CURRENT_USER()',
     IF(v_status <> '' AND v_status IS NOT NULL, 'PASS', 'FAIL'),
     CONCAT('acted_by=', COALESCE(v_status, 'NULL'))
   );
 
-  -- 8. Verify v_audit_timeline half-open intervals [valid_from, valid_to)
+  -- 8. Verify v_timeline half-open intervals [valid_from, valid_to)
   SELECT COUNT(*),
          SUM(
            CASE
@@ -273,7 +273,7 @@ BEGIN
         valid_from,
         valid_to,
         LEAD(valid_from) OVER (ORDER BY valid_from ASC, ledger_id ASC) AS next_vf
-      FROM temporal_engine.v_audit_timeline
+      FROM temporal.v_timeline
       WHERE db_name = 'qa_temporal_db'
         AND table_name = 'qa_records'
         AND entity_pk = v_rec_pk
@@ -282,23 +282,23 @@ BEGIN
 
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'v_audit_timeline intervals contiguous and half-open',
+    'v_timeline intervals contiguous and half-open',
     IF(v_tl_count = 3 AND v_tl_contiguous = 3, 'PASS', 'FAIL'),
     CONCAT('intervals=', v_tl_count, ', contiguous=', COALESCE(v_tl_contiguous, 0))
   );
 
-  -- 9. Verify immutability: block direct UPDATE & DELETE on audit_ledger
+  -- 9. Verify immutability: block direct UPDATE & DELETE on ledger
   SET v_blocked = 0;
   BEGIN
     DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
-    UPDATE temporal_engine.audit_ledger
+    UPDATE temporal.ledger
        SET acted_by = 'tampered'
      WHERE db_name = 'qa_temporal_db'
      LIMIT 1;
   END;
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'trg_ledger_block_update forbids audit_ledger UPDATE',
+    'trg_ledger_no_upd forbids ledger UPDATE',
     IF(v_blocked = 1, 'PASS', 'FAIL'),
     CONCAT('blocked=', v_blocked)
   );
@@ -306,13 +306,13 @@ BEGIN
   SET v_blocked = 0;
   BEGIN
     DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
-    DELETE FROM temporal_engine.audit_ledger
+    DELETE FROM temporal.ledger
      WHERE db_name = 'qa_temporal_db'
      LIMIT 1;
   END;
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'trg_ledger_block_delete forbids audit_ledger DELETE',
+    'trg_ledger_no_del forbids ledger DELETE',
     IF(v_blocked = 1, 'PASS', 'FAIL'),
     CONCAT('blocked=', v_blocked)
   );
@@ -325,7 +325,7 @@ BEGIN
   SET v_branch_ts = CURRENT_TIMESTAMP(6);
   SET v_branch_name = CONCAT('qa_branch_', v_rec_id);
 
-  INSERT INTO temporal_engine.branches (db_name, branch_id, parent_branch_id, base_timestamp, status, created_by)
+  INSERT INTO temporal.branches (db_name, branch_id, parent_branch_id, base_timestamp, status, created_by)
   VALUES ('qa_temporal_db', v_branch_name, 'main', v_branch_ts, 'ACTIVE', 'qa_tester');
 
   DO SLEEP(0.04);
@@ -334,11 +334,11 @@ BEGIN
   SET v_blocked = 0;
   BEGIN
     DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
-    CALL temporal_engine.sp_time_travel('qa_temporal_db', 'qa_records', v_branch_name, v_t0);
+    CALL temporal.sp_as_of('qa_temporal_db', 'qa_records', v_branch_name, v_t0);
   END;
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'sp_time_travel rejects timestamp predating branch base_timestamp',
+    'sp_as_of rejects timestamp predating branch base_timestamp',
     IF(v_blocked = 1, 'PASS', 'FAIL'),
     CONCAT('blocked=', v_blocked)
   );
@@ -346,7 +346,7 @@ BEGIN
   -- Verify child branch still sees qty=100 while main has qty=999
   SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(row_data, '$.qty')) AS CHAR)
     INTO v_json_val
-    FROM temporal_engine.audit_ledger
+    FROM temporal.ledger
    WHERE db_name = 'qa_temporal_db'
      AND table_name = 'qa_records'
      AND entity_pk = v_rec_pk
@@ -363,18 +363,18 @@ BEGIN
   );
 
   -- 11. Verify hash chains on rx_audit_db, demo_inventory_db, and qa_temporal_db
-  SELECT COUNT(*) INTO v_rows_checked FROM temporal_engine.audit_ledger WHERE db_name = 'rx_audit_db';
+  SELECT COUNT(*) INTO v_rows_checked FROM temporal.ledger WHERE db_name = 'rx_audit_db';
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'rx_audit_db audit_ledger populated by seed',
+    'rx_audit_db ledger populated by seed',
     IF(v_rows_checked >= 10, 'PASS', 'FAIL'),
     CONCAT('rows=', v_rows_checked)
   );
 
-  SELECT COUNT(*) INTO v_rows_checked FROM temporal_engine.audit_ledger WHERE db_name = 'demo_inventory_db';
+  SELECT COUNT(*) INTO v_rows_checked FROM temporal.ledger WHERE db_name = 'demo_inventory_db';
   INSERT INTO qa_results (test_name, status, detail)
   VALUES (
-    'demo_inventory_db audit_ledger populated by seed',
+    'demo_inventory_db ledger populated by seed',
     IF(v_rows_checked >= 7, 'PASS', 'FAIL'),
     CONCAT('rows=', v_rows_checked)
   );
@@ -383,15 +383,15 @@ BEGIN
   SELECT COUNT(*)
     INTO v_has_branch_sps
     FROM INFORMATION_SCHEMA.ROUTINES
-   WHERE ROUTINE_SCHEMA = 'temporal_engine'
+   WHERE ROUTINE_SCHEMA = 'temporal'
      AND ROUTINE_TYPE   = 'PROCEDURE'
      AND ROUTINE_NAME IN (
-       'sp_create_branch',
-       'sp_close_branch',
-       'sp_record_branch_change',
-       'sp_diff_branches',
-       'sp_merge_branch',
-       'sp_resolve_conflict'
+       'sp_branch',
+       'sp_branch_close',
+       'sp_branch_write',
+       'sp_diff',
+       'sp_merge',
+       'sp_resolve'
      );
 
   IF v_has_branch_sps = 6 THEN
@@ -403,42 +403,60 @@ BEGIN
     SET v_branch_name = CONCAT('qa_merge_', v_rec_id);
     SET v_branch_b    = CONCAT('qa_close_', v_rec_id);
 
-    CALL temporal_engine.sp_create_branch('qa_temporal_db', v_branch_name, 'main', 'qa_tester');
-    CALL temporal_engine.sp_create_branch('qa_temporal_db', v_branch_b, 'main', 'qa_tester');
-    CALL temporal_engine.sp_close_branch('qa_temporal_db', v_branch_b);
+    CALL temporal.sp_branch('qa_temporal_db', v_branch_name, 'main', 'qa_tester');
+    CALL temporal.sp_branch('qa_temporal_db', v_branch_b, 'main', 'qa_tester');
+    CALL temporal.sp_branch_close('qa_temporal_db', v_branch_b);
 
     SELECT status
       INTO v_branch_status
-      FROM temporal_engine.branches
+      FROM temporal.branches
      WHERE db_name = 'qa_temporal_db'
        AND branch_id = v_branch_b;
 
     INSERT INTO qa_results (test_name, status, detail)
     VALUES (
-      'sp_create_branch & sp_close_branch lifecycle',
+      'sp_branch & sp_branch_close lifecycle',
       IF(v_branch_status = 'CLOSED', 'PASS', 'FAIL'),
       CONCAT('closed_status=', v_branch_status)
     );
 
     DO SLEEP(0.04);
-    -- Modify same PK on BOTH main and branch to trigger 3-way CONFLICT
+    -- Modify same PK on BOTH main and branch (using plain-SQL sp_branch_update) to trigger 3-way CONFLICT
     UPDATE qa_temporal_db.qa_records SET qty = 75 WHERE record_id = v_rec_id;
     DO SLEEP(0.04);
-    CALL temporal_engine.sp_record_branch_change(
+    CALL temporal.sp_branch_update(
       'qa_temporal_db',
       'qa_records',
       v_branch_name,
       v_rec_pk,
-      'UPDATE',
-      JSON_OBJECT('record_id', v_rec_id, 'title', 'Merge Conflict Branch', 'qty', 90),
+      'title = ''Merge Conflict Branch'', qty = 90',
       'qa_branch_author'
     );
 
-    CALL temporal_engine.sp_merge_branch('qa_temporal_db', 'qa_records', v_branch_name, 'main', 'qa_merger');
+    -- Verify plain-SQL sp_branch_insert and sp_branch_delete on a scratch branch
+    CALL temporal.sp_branch('qa_temporal_db', CONCAT('qa_plain_', v_rec_id), 'main', 'qa_tester');
+    CALL temporal.sp_branch_insert(
+      'qa_temporal_db',
+      'qa_records',
+      CONCAT('qa_plain_', v_rec_id),
+      'title, qty',
+      '''Plain Branch Row'', 42',
+      'qa_tester'
+    );
+    CALL temporal.sp_branch_delete(
+      'qa_temporal_db',
+      'qa_records',
+      CONCAT('qa_plain_', v_rec_id),
+      v_rec_pk,
+      'qa_tester'
+    );
+    CALL temporal.sp_branch_close('qa_temporal_db', CONCAT('qa_plain_', v_rec_id));
+
+    CALL temporal.sp_merge('qa_temporal_db', 'qa_records', v_branch_name, 'main', 'qa_merger');
 
     SELECT COUNT(*), COALESCE(MAX(conflict_id), 0)
       INTO v_conflict_cnt, v_conflict_id
-      FROM temporal_engine.merge_conflicts
+      FROM temporal.conflicts
      WHERE db_name = 'qa_temporal_db'
        AND table_name = 'qa_records'
        AND source_branch = v_branch_name
@@ -448,28 +466,28 @@ BEGIN
 
     INSERT INTO qa_results (test_name, status, detail)
     VALUES (
-      'sp_merge_branch stages 3-way CONFLICT on concurrent edits',
+      'sp_merge stages 3-way CONFLICT on concurrent edits',
       IF(v_conflict_cnt = 1 AND v_conflict_id > 0, 'PASS', 'FAIL'),
       CONCAT('open_conflicts=', v_conflict_cnt, ', id=', v_conflict_id)
     );
 
-    CALL temporal_engine.sp_resolve_conflict(
+    CALL temporal.sp_resolve(
       v_conflict_id,
       'MANUAL',
       JSON_OBJECT('record_id', v_rec_id, 'title', 'Resolved Manual', 'qty', 82),
       'qa_resolver'
     );
-    CALL temporal_engine.sp_merge_branch('qa_temporal_db', 'qa_records', v_branch_name, 'main', 'qa_merger');
+    CALL temporal.sp_merge('qa_temporal_db', 'qa_records', v_branch_name, 'main', 'qa_merger');
 
     SELECT status
       INTO v_branch_status
-      FROM temporal_engine.branches
+      FROM temporal.branches
      WHERE db_name = 'qa_temporal_db'
        AND branch_id = v_branch_name;
 
     INSERT INTO qa_results (test_name, status, detail)
     VALUES (
-      'sp_resolve_conflict (MANUAL) & re-merge completes cleanly',
+      'sp_resolve (MANUAL) & re-merge completes cleanly',
       IF(v_branch_status = 'MERGED', 'PASS', 'FAIL'),
       CONCAT('merged_status=', v_branch_status)
     );
@@ -482,8 +500,8 @@ BEGIN
     );
   END IF;
 
-  SET @temporal_actor  = NULL;
-  SET @temporal_branch = NULL;
+  SET @actor  = NULL;
+  SET @branch = NULL;
 
   SELECT COUNT(*) INTO v_fail_count FROM qa_results WHERE status <> 'PASS';
 
@@ -501,12 +519,12 @@ DELIMITER ;
 
 -- Run the QA suite and stored-procedure verifications
 CALL qa_temporal_db.sp_run_qa_suite();
-CALL temporal_engine.sp_verify_audit_chain('rx_audit_db');
-CALL temporal_engine.sp_verify_audit_chain('demo_inventory_db');
-CALL temporal_engine.sp_verify_audit_chain('qa_temporal_db');
+CALL temporal.sp_verify('rx_audit_db');
+CALL temporal.sp_verify('demo_inventory_db');
+CALL temporal.sp_verify('qa_temporal_db');
 
--- Showcase sp_time_travel on seeded rx_audit_db & demo_inventory_db
-CALL temporal_engine.sp_time_travel('rx_audit_db', 'prescriptions', 'main', NULL);
-CALL temporal_engine.sp_time_travel('rx_audit_db', 'prescriptions', 'clinical_review', NULL);
-CALL temporal_engine.sp_time_travel('demo_inventory_db', 'items', 'main', NULL);
-CALL temporal_engine.sp_record_timeline('rx_audit_db', 'prescriptions', '1', 'main');
+-- Showcase sp_as_of on seeded rx_audit_db & demo_inventory_db
+CALL temporal.sp_as_of('rx_audit_db', 'prescriptions', 'main', NULL);
+CALL temporal.sp_as_of('rx_audit_db', 'prescriptions', 'clinical_review', NULL);
+CALL temporal.sp_as_of('demo_inventory_db', 'items', 'main', NULL);
+CALL temporal.sp_history('rx_audit_db', 'prescriptions', '1', 'main');

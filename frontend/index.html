@@ -55,7 +55,7 @@
         </div>
 
         <div class="field">
-          <label for="input-actor">Edited By (<code>@temporal_actor</code>)</label>
+          <label for="input-actor">Edited By (<code>@actor</code>)</label>
           <input
             type="text"
             id="input-actor"
@@ -67,7 +67,7 @@
             spellcheck="false"
             aria-describedby="actor-hint"
           >
-          <span id="actor-hint" class="hint">Attribution saved in <code>audit_ledger.acted_by</code></span>
+          <span id="actor-hint" class="hint">Attribution saved in <code>ledger.acted_by</code></span>
         </div>
 
         <div class="selector-actions">
@@ -126,7 +126,7 @@
           <div class="panel-header">
             <div>
               <h3>Time-Travel Snapshot</h3>
-              <p class="muted">Inspect the exact state of this table at any past microsecond (<code>sp_time_travel</code>) without modifying live data.</p>
+              <p class="muted">Inspect the exact state of this table at any past microsecond (<code>sp_as_of</code>) without modifying live data.</p>
             </div>
           </div>
 
@@ -271,7 +271,7 @@
           <div class="panel-header">
             <div>
               <h3>Tamper-Evident Audit Log &amp; Hash Verifier</h3>
-              <p class="muted">Every write is chained with SHA-256 hashes. Verify row-by-row via <code>sp_verify_audit_chain</code> that no history was altered.</p>
+              <p class="muted">Every write is chained with SHA-256 hashes. Verify row-by-row via <code>sp_verify</code> that no history was altered.</p>
             </div>
             <div class="panel-actions">
               <button type="button" id="btn-verify-chain" class="btn btn-primary">Verify Hash Chain</button>
@@ -284,7 +284,7 @@
 
           <div tabindex="0" role="region" aria-labelledby="ledger-table-caption" class="table-wrapper">
             <table id="ledger-table">
-              <caption id="ledger-table-caption">Recent append-only audit_ledger entries with SHA-256 chain links</caption>
+              <caption id="ledger-table-caption">Recent append-only ledger entries with SHA-256 chain links</caption>
               <thead>
                 <tr>
                   <th scope="col">Ledger ID</th>
@@ -329,7 +329,7 @@
       <h2 id="delete-dialog-title">Confirm Row Deletion</h2>
     </div>
     <form method="dialog" class="dialog-body">
-      <p id="delete-dialog-msg">Delete this row? The live row will be removed while its full snapshot remains preserved in <code>audit_ledger</code>.</p>
+      <p id="delete-dialog-msg">Delete this row? The live row will be removed while its full snapshot remains preserved in <code>ledger</code>.</p>
       <div class="dialog-footer">
         <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
         <button type="submit" value="confirm" class="btn btn-danger">Delete Row</button>
@@ -344,7 +344,7 @@
       <button type="button" id="attach-dialog-close" class="btn-icon" aria-label="Close attach dialog">&times;</button>
     </div>
     <form id="attach-dialog-form" class="dialog-body" novalidate>
-      <p class="muted">Calls <code>temporal_engine.sp_generate_attach_sql</code> and installs <code>AFTER INSERT / UPDATE / DELETE</code> audit triggers with zero target schema changes.</p>
+      <p class="muted">Calls <code>temporal.sp_attach</code> and installs <code>AFTER INSERT / UPDATE / DELETE</code> audit triggers with zero target schema changes.</p>
       <div class="field">
         <label for="attach-candidate">Unattached Table</label>
         <select id="attach-candidate" name="candidate"></select>
@@ -375,7 +375,7 @@
       <p class="muted" id="timeline-subtitle"></p>
       <div tabindex="0" role="region" aria-labelledby="timeline-table-caption" class="table-wrapper compact">
         <table id="timeline-table">
-          <caption id="timeline-table-caption">Half-open [valid_from, valid_to) intervals from v_audit_timeline</caption>
+          <caption id="timeline-table-caption">Half-open [valid_from, valid_to) intervals from v_timeline</caption>
           <thead>
             <tr>
               <th scope="col">Ledger ID</th>

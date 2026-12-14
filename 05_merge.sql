@@ -1,26 +1,26 @@
 -- ============================================================================
 -- Reusable Temporal Engine: 3-Way Branch Diff & Merge Stored Procedures
--- Target: temporal_engine (MySQL 8.0+ InnoDB)
+-- Target: temporal (MySQL 8.0+ InnoDB)
 -- Owner: Farhan
 -- ============================================================================
 
-USE temporal_engine;
+USE temporal;
 
-DROP PROCEDURE IF EXISTS _sp_reconstruct_state;
-DROP PROCEDURE IF EXISTS _sp_compute_3way_diff;
-DROP PROCEDURE IF EXISTS sp_diff_branches;
-DROP PROCEDURE IF EXISTS sp_merge_branch;
-DROP PROCEDURE IF EXISTS sp_list_conflicts;
-DROP PROCEDURE IF EXISTS sp_resolve_conflict;
+DROP PROCEDURE IF EXISTS _sp_state;
+DROP PROCEDURE IF EXISTS _sp_3way_diff;
+DROP PROCEDURE IF EXISTS sp_diff;
+DROP PROCEDURE IF EXISTS sp_merge;
+DROP PROCEDURE IF EXISTS sp_conflicts;
+DROP PROCEDURE IF EXISTS sp_resolve;
 
 DELIMITER //
 
 -- ----------------------------------------------------------------------------
--- Internal Helper: _sp_reconstruct_state
+-- Internal Helper: _sp_state
 -- Reconstructs per-PK latest state on (p_branch_id <= p_cutoff_ts) into
 -- temporary table tmp_reconstructed_state.
 -- ----------------------------------------------------------------------------
-CREATE PROCEDURE _sp_reconstruct_state(
+CREATE PROCEDURE _sp_state(
   IN p_db_name    VARCHAR(64),
   IN p_table_name VARCHAR(64),
   IN p_branch_id  VARCHAR(64),
@@ -68,7 +68,7 @@ BEGIN
         PARTITION BY al.entity_pk
         ORDER BY l.depth ASC, al.valid_from DESC, al.ledger_id DESC
       ) AS rn
-    FROM audit_ledger al
+    FROM ledger al
     INNER JOIN lin l
       ON al.branch_id = l.branch_id
     WHERE al.db_name = p_db_name
@@ -85,10 +85,10 @@ BEGIN
 END //
 
 -- ----------------------------------------------------------------------------
--- Internal Helper: _sp_compute_3way_diff
+-- Internal Helper: _sp_3way_diff
 -- Computes LCA (common ancestor) and populates tmp_3way_diff for a table.
 -- ----------------------------------------------------------------------------
-CREATE PROCEDURE _sp_compute_3way_diff(
+CREATE PROCEDURE _sp_3way_diff(
   IN  p_db_name       VARCHAR(64),
   IN  p_table_name    VARCHAR(64),
   IN  p_source_branch VARCHAR(64),
@@ -109,13 +109,13 @@ BEGIN
 
   SELECT COUNT(*)
     INTO v_registered
-    FROM registered_tables
+    FROM tables_reg
    WHERE db_name = p_db_name
      AND table_name = p_table_name;
 
   IF v_registered = 0 THEN
     SIGNAL SQLSTATE '45000'
-      SET MESSAGE_TEXT = 'Target table is not registered in temporal_engine';
+      SET MESSAGE_TEXT = 'Target table is not registered in temporal';
   END IF;
 
   SELECT COUNT(*)
@@ -232,7 +232,7 @@ BEGIN
     valid_from DATETIME(6)  NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-  CALL _sp_reconstruct_state(p_db_name, p_table_name, p_lca_branch, p_base_ts);
+  CALL _sp_state(p_db_name, p_table_name, p_lca_branch, p_base_ts);
   INSERT INTO tmp_base_state SELECT * FROM tmp_reconstructed_state;
 
   DROP TEMPORARY TABLE IF EXISTS tmp_src_state;
@@ -243,7 +243,7 @@ BEGIN
     valid_from DATETIME(6)  NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-  CALL _sp_reconstruct_state(p_db_name, p_table_name, p_source_branch, v_now);
+  CALL _sp_state(p_db_name, p_table_name, p_source_branch, v_now);
   INSERT INTO tmp_src_state SELECT * FROM tmp_reconstructed_state;
 
   DROP TEMPORARY TABLE IF EXISTS tmp_tgt_state;
@@ -254,7 +254,7 @@ BEGIN
     valid_from DATETIME(6)  NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-  CALL _sp_reconstruct_state(p_db_name, p_table_name, p_target_branch, v_now);
+  CALL _sp_state(p_db_name, p_table_name, p_target_branch, v_now);
   INSERT INTO tmp_tgt_state SELECT * FROM tmp_reconstructed_state;
 
   DROP TEMPORARY TABLE IF EXISTS tmp_reconstructed_state;
@@ -350,9 +350,9 @@ BEGIN
 END //
 
 -- ----------------------------------------------------------------------------
--- 1. sp_diff_branches: side-by-side 3-way diff between source and target
+-- 1. sp_diff: side-by-side 3-way diff between source and target
 -- ----------------------------------------------------------------------------
-CREATE PROCEDURE sp_diff_branches(
+CREATE PROCEDURE sp_diff(
   IN p_db_name       VARCHAR(64),
   IN p_table_name    VARCHAR(64),
   IN p_source_branch VARCHAR(64),
@@ -362,7 +362,7 @@ BEGIN
   DECLARE v_lca_branch VARCHAR(64);
   DECLARE v_base_ts DATETIME(6);
 
-  CALL _sp_compute_3way_diff(
+  CALL _sp_3way_diff(
     TRIM(COALESCE(p_db_name, '')),
     TRIM(COALESCE(p_table_name, '')),
     TRIM(COALESCE(p_source_branch, '')),
@@ -388,10 +388,10 @@ BEGIN
 END //
 
 -- ----------------------------------------------------------------------------
--- 2. sp_merge_branch: transactional 3-way merge with conflict staging
+-- 2. sp_merge: transactional 3-way merge with conflict staging
 --    Supports single-table merge (p_table_name set) or full-DB merge (NULL/'')
 -- ----------------------------------------------------------------------------
-CREATE PROCEDURE sp_merge_branch(
+CREATE PROCEDURE sp_merge(
   IN p_db_name       VARCHAR(64),
   IN p_table_name    VARCHAR(64),
   IN p_source_branch VARCHAR(64),
@@ -422,14 +422,14 @@ BEGIN
 
   DECLARE cur_merge_tables CURSOR FOR
     SELECT table_name
-      FROM registered_tables
+      FROM tables_reg
      WHERE db_name = v_db_name
        AND (v_table_name = '' OR table_name = v_table_name)
      ORDER BY table_name ASC;
 
   DECLARE cur_other_tables CURSOR FOR
     SELECT table_name
-      FROM registered_tables
+      FROM tables_reg
      WHERE db_name = v_db_name
        AND table_name <> v_table_name
      ORDER BY table_name ASC;
@@ -465,13 +465,13 @@ BEGIN
   IF v_table_name <> '' THEN
     SELECT COUNT(*)
       INTO v_registered
-      FROM registered_tables
+      FROM tables_reg
      WHERE db_name = v_db_name
        AND table_name = v_table_name;
 
     IF v_registered = 0 THEN
       SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Target table is not registered in temporal_engine';
+        SET MESSAGE_TEXT = 'Target table is not registered in temporal';
     END IF;
   END IF;
 
@@ -509,14 +509,14 @@ BEGIN
 
   SET v_actor = COALESCE(
     NULLIF(TRIM(p_acted_by), ''),
-    NULLIF(@temporal_actor, ''),
+    NULLIF(@actor, ''),
     CURRENT_USER()
   );
 
   -- Check if there are already unresolved OPEN conflicts for this merge scope
   SELECT COUNT(*)
     INTO v_open_conflicts
-    FROM merge_conflicts
+    FROM conflicts
    WHERE db_name = v_db_name
      AND (v_table_name = '' OR table_name = v_table_name)
      AND source_branch = v_source_branch
@@ -561,7 +561,7 @@ BEGIN
         LEAVE merge_scan_loop;
       END IF;
 
-      CALL _sp_compute_3way_diff(
+      CALL _sp_3way_diff(
         v_db_name,
         v_cur_table,
         v_source_branch,
@@ -587,7 +587,7 @@ BEGIN
       WHERE d.diff_status = 'CONFLICT'
         AND NOT EXISTS (
           SELECT 1
-            FROM merge_conflicts mc
+            FROM conflicts mc
            WHERE mc.db_name = v_db_name
              AND mc.table_name = v_cur_table
              AND mc.source_branch = v_source_branch
@@ -614,7 +614,7 @@ BEGIN
            d.diff_status = 'CONFLICT'
            AND EXISTS (
              SELECT 1
-               FROM merge_conflicts mc
+               FROM conflicts mc
               WHERE mc.db_name = v_db_name
                 AND mc.table_name = v_cur_table
                 AND mc.source_branch = v_source_branch
@@ -634,10 +634,10 @@ BEGIN
     SELECT COUNT(*) INTO v_new_conflicts FROM tmp_conflict_queue;
 
     IF v_new_conflicts > 0 THEN
-      -- Stage detected conflicts transactionally; leave audit_ledger untouched
+      -- Stage detected conflicts transactionally; leave ledger untouched
       START TRANSACTION;
 
-      INSERT INTO merge_conflicts (
+      INSERT INTO conflicts (
         db_name,
         table_name,
         source_branch,
@@ -686,7 +686,7 @@ BEGIN
        ORDER BY branch_id ASC
          FOR UPDATE;
 
-      INSERT INTO audit_ledger (
+      INSERT INTO ledger (
         db_name,
         table_name,
         entity_pk,
@@ -723,7 +723,7 @@ BEGIN
               LEAVE other_loop;
             END IF;
 
-            CALL _sp_compute_3way_diff(
+            CALL _sp_3way_diff(
               v_db_name,
               v_cur_table,
               v_source_branch,
@@ -740,7 +740,7 @@ BEGIN
                   d.diff_status = 'CONFLICT'
                   AND NOT EXISTS (
                     SELECT 1
-                      FROM merge_conflicts mc
+                      FROM conflicts mc
                      WHERE mc.db_name = v_db_name
                        AND mc.table_name = v_cur_table
                        AND mc.source_branch = v_source_branch
@@ -787,9 +787,9 @@ BEGIN
 END //
 
 -- ----------------------------------------------------------------------------
--- 3. sp_list_conflicts: inspect staged or resolved merge conflicts
+-- 3. sp_conflicts: inspect staged or resolved merge conflicts
 -- ----------------------------------------------------------------------------
-CREATE PROCEDURE sp_list_conflicts(
+CREATE PROCEDURE sp_conflicts(
   IN p_db_name    VARCHAR(64),
   IN p_table_name VARCHAR(64),
   IN p_status     VARCHAR(16)
@@ -817,7 +817,7 @@ BEGIN
     resolution_choice,
     detected_at,
     resolved_at
-  FROM merge_conflicts
+  FROM conflicts
   WHERE (v_db_name IS NULL OR db_name = v_db_name)
     AND (v_table_name IS NULL OR table_name = v_table_name)
     AND (v_status IS NULL OR status = v_status)
@@ -825,9 +825,9 @@ BEGIN
 END //
 
 -- ----------------------------------------------------------------------------
--- 4. sp_resolve_conflict: resolve an OPEN merge conflict (SOURCE/TARGET/MANUAL)
+-- 4. sp_resolve: resolve an OPEN merge conflict (SOURCE/TARGET/MANUAL)
 -- ----------------------------------------------------------------------------
-CREATE PROCEDURE sp_resolve_conflict(
+CREATE PROCEDURE sp_resolve(
   IN p_conflict_id       BIGINT,
   IN p_resolution_choice ENUM('SOURCE', 'TARGET', 'MANUAL'),
   IN p_manual_snapshot   JSON,
@@ -850,7 +850,7 @@ BEGIN
 
   SET v_actor = COALESCE(
     NULLIF(TRIM(p_acted_by), ''),
-    NULLIF(@temporal_actor, ''),
+    NULLIF(@actor, ''),
     CURRENT_USER()
   );
 
@@ -870,7 +870,7 @@ BEGIN
     v_entity_pk,
     v_target_snapshot,
     v_status
-    FROM merge_conflicts
+    FROM conflicts
    WHERE conflict_id = p_conflict_id
      FOR UPDATE;
 
@@ -890,7 +890,7 @@ BEGIN
   END IF;
 
   IF p_resolution_choice = 'MANUAL' THEN
-    INSERT INTO audit_ledger (
+    INSERT INTO ledger (
       db_name,
       table_name,
       entity_pk,
@@ -909,7 +909,7 @@ BEGIN
     );
   END IF;
 
-  UPDATE merge_conflicts
+  UPDATE conflicts
      SET status = 'RESOLVED',
          resolution_choice = p_resolution_choice,
          resolved_at = CURRENT_TIMESTAMP(6)
@@ -931,7 +931,7 @@ BEGIN
     resolution_choice,
     detected_at,
     resolved_at
-  FROM merge_conflicts
+  FROM conflicts
   WHERE conflict_id = p_conflict_id;
 END //
 
