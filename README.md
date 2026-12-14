@@ -12,12 +12,12 @@ Vanilla MySQL 8.0+ does not natively support SQL:2011 system-versioned temporal 
 ## 3. Core Capabilities
 * **Plug-and-Play Attachment (`INFORMATION_SCHEMA` Codegen):** Target tables stay completely clean—no `branch_id`, `valid_from`, or audit columns added. The only requirement is a single-column primary key. Running `python attach_table.py <db_name> <table_name>` queries `temporal.sp_attach` and automatically installs `AFTER INSERT`, `AFTER UPDATE`, and `AFTER DELETE` JSON-snapshot triggers.
 * **Immutable Append-Only Ledger & Cryptographic Hash Chain:** Every write across any attached database is captured in `temporal.ledger` as a JSON snapshot. `BEFORE UPDATE` and `BEFORE DELETE` triggers raise `SIGNAL SQLSTATE '45000'` to physically block tampering. Each database maintains its own independent SHA-256 hash chain (`prev_row_hash` -> `row_hash`), verified row-by-row via a cursor-based procedure (`sp_verify`).
-* **Point-in-Time ("Time-Travel") Queries:** Reconstruct the exact state of any attached table on any branch at any past microsecond (`DATETIME(6)`) using a Recursive CTE (`branch_lineage`) + `ROW_NUMBER()` without duplicating data or mutating live state. Half-open validity intervals `[valid_from, valid_to)` are exposed dynamically through the `v_timeline` view using MySQL 8.0 `LEAD()`.
-* **Git-Style Branching, Diffs & 3-Way Merges:** Create lightweight parallel branches (e.g., `draft_revision` off `main`) storing only JSON deltas. Compare branches side-by-side via stored procedures and merge changes inside `START TRANSACTION` with `SELECT ... FOR UPDATE`. True 3-way conflict detection flags rows modified in both source and target after `base_timestamp`, stages them in `conflicts`, and rolls back cleanly until explicitly resolved.
+* **Point-in-Time ("Time-Travel") Queries:** Reconstruct the exact state of any attached table on any branch at any past microsecond (`DATETIME(6)`) using `sp_as_of`, which leverages a Recursive CTE (`branch_lineage`) + `ROW_NUMBER()` and `JSON_TABLE` to return real typed table columns alongside `_branch`, `_op`, `_actor`, and `_valid_from` metadata—without duplicating data or mutating live state. Half-open validity intervals `[valid_from, valid_to)` are exposed dynamically through the `v_timeline` view using MySQL 8.0 `LEAD()`.
+* **Git-Style Branching, Diffs & 3-Way Merges:** Create lightweight parallel branches (e.g., `draft_revision` off `main`) storing only JSON deltas via `sp_branch_write`, or mutate isolated branches directly with plain-SQL procedures (`sp_branch_insert`, `sp_branch_update`, `sp_branch_delete`) with zero JSON required. Compare branches side-by-side via stored procedures (`sp_diff`) and merge changes inside `START TRANSACTION` with `SELECT ... FOR UPDATE`. True 3-way conflict detection flags rows modified in both source and target after `base_timestamp`, stages them in `conflicts`, and rolls back cleanly until explicitly resolved via `sp_resolve`.
 
 ## 4. Database-First Architecture & MySQL 8.0 Design Decisions
 * **80%+ Database Layer Logic:** Triggers, stored procedures, Recursive CTEs, window functions, cursors, and ACID transactions live inside `temporal`.
-* **Thin, ORM-Free Application Layer:** The backend executes raw parameterized `CALL temporal.sp_...()` statements only. The UI prioritizes functional verification (Database/Table Selector, Live/Branch Editor, Time-Travel Picker, Branch Diff & Merge, Audit Hash Verifier) over visual polish.
+* **Thin, ORM-Free Application Layer:** The backend executes raw parameterized `CALL temporal.sp_...()` statements only, with `POST /api/databases` (`temporal.sp_init_db`) and `POST /api/tables` (`CREATE TABLE` + optional `sp_attach`) for creating tracked schemas and tables. The UI prioritizes functional verification (Database/Table Selector, `+ New DB / Table` & `Attach Table` modals, Live/Branch Editor, Time-Travel Picker, Branch Diff & Merge, Audit Hash Verifier) over visual polish.
 * **Engineered Around Hard MySQL 8.0 Constraints:**
   * *Error 1442 (Mutating Table Restriction):* Avoided by keeping `ledger` strictly append-only and never modifying a table inside its own trigger.
   * *Error 1295 (`CREATE TRIGGER` forbidden in prepared statements):* Solved cleanly via `sp_attach` (SQL metadata generation) + `attach_table.py` (DDL execution wrapper).
@@ -45,7 +45,15 @@ To avoid merge conflicts, contributors and AI agents must stay strictly within a
 * **MySQL 8.0+** running locally (or reachable over TCP).
 * **Python 3.10+** with `mysql-connector-python>=8.0.0`.
 
-### 1. Configure Environment & Install Dependencies
+### Option A: 1-Click Windows Launcher
+```bat
+start-dev.bat
+```
+`start-dev.bat` verifies Python 3.10+ on `PATH`, creates `.env` from `.env.example` if missing, installs `backend/requirements.txt` if `mysql.connector` is missing, runs `python backend\setup_db.py --clean-start`, waits for `API_HOST`/`API_PORT` (default `127.0.0.1:8000`) to bind and opens the browser, then starts `python backend\app.py`.
+
+### Option B: Manual Setup
+
+#### 1. Configure Environment & Install Dependencies
 ```bash
 cp .env.example .env
 # Edit .env with your MySQL credentials (DB_HOST, DB_PORT, DB_USER, DB_PASSWORD)
@@ -56,14 +64,19 @@ cp .env.example .env
 pip install -r backend/requirements.txt
 ```
 
-### 2. Initialize Databases, Seed Data & Run SQL QA
+#### 2. Initialize Databases, Seed Data & Run SQL QA
 Ensure all SQL scripts (`01_schema.sql` through `06_seed.sql`, plus `test_suite.sql` for `--with-qa`) are present in the repository root before running setup.
 ```bash
 python backend/setup_db.py --fresh --with-qa
 ```
 This verifies MySQL 8.0+ and required scripts (`01`–`03`, plus `test_suite.sql` when `--with-qa` is passed) before dropping databases, rebuilds `temporal`, `rx_audit_db`, `demo_inventory_db`, and `qa_temporal_db`, executes `01_schema.sql` through `06_seed.sql` in order, and runs `test_suite.sql` (exiting non-zero if any QA assertion fails).
 
-### 3. Start the API & Web Console
+Use `--clean-start` (used by `start-dev.bat`) to ensure `temporal` and the seeded showcase databases exist without leftover `qa_temporal_db` (rebuilding cleanly if needed):
+```bash
+python backend/setup_db.py --clean-start
+```
+
+#### 3. Start the API & Web Console
 ```bash
 python backend/app.py
 ```
@@ -71,19 +84,20 @@ Open `http://127.0.0.1:8000` in your browser (override bind address with `API_HO
 
 > **Localhost Security:** Mutating endpoints (`POST`/`PUT`/`DELETE`) enforce `Content-Type: application/json` (`415` otherwise) and reject cross-origin `Origin` headers (`403`), while static and API responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a strict self-only `Content-Security-Policy` on HTML.
 
-### 4. Attach Triggers to Any New Table (Zero Schema Changes)
+#### 4. Attach Triggers to Any New Table (Zero Schema Changes)
 ```bash
 python attach_table.py <db_name> <table_name>
 ```
 
 ## 8. Web Console Modules
-1. **Live / Branch Editor:** Browse and edit rows on `main` (live MySQL table) or isolated branches, view valid-time record history (`sp_history`), and attach new tables (`sp_attach`).
-2. **Time-Travel:** Query any attached table on any branch at any past microsecond (`sp_as_of`) with one-click recent audit timestamp chips.
+* **Context Selector & Schema Modals:** Switch target database, attached table, branch, and `@actor`, create new tracked databases or tables with the `+ New DB / Table` modal (`INT AUTO_INCREMENT`, `BIGINT AUTO_INCREMENT`, `INT`, `VARCHAR(64)` primary keys + column builder and optional auto-attach via `POST /api/databases` and `POST /api/tables`), or attach existing tables with `Attach Table` (`sp_attach`).
+1. **Live / Branch Editor:** Browse and edit rows on `main` (live MySQL table) or isolated branches, and view valid-time record history (`sp_history`).
+2. **Time-Travel:** Query any attached table on any branch at any past microsecond (`sp_as_of` returning typed table columns) with one-click recent audit timestamp chips.
 3. **Branches & Merge:** Create and close branches (`sp_branch`, `sp_branch_close`), run 3-way diffs (`sp_diff`), execute transactional merges (`sp_merge`), and resolve staged conflicts (`SOURCE`, `TARGET`, or `MANUAL` JSON via `sp_resolve`).
 4. **Audit Verifier:** Inspect the append-only `ledger` and run row-by-row SHA-256 chain verification (`sp_verify`).
 
 ## 9. Verification & Tests
-* **API Integration & Security Suite (8 tests):**
+* **API Integration & Security Suite (9 tests, `test_01`–`test_09`):**
   ```bash
   python backend/test_api.py
   ```
@@ -91,7 +105,7 @@ python attach_table.py <db_name> <table_name>
   ```bash
   python verify_engine.py
   ```
-  > Note: `verify_engine.py` rebuilds `temporal`, `rx_audit_db`, and `demo_inventory_db` from scripts `01`–`03`. Re-run `python backend/setup_db.py --fresh --with-qa` afterward to restore scripts `04`–`06` and seeded data.
+  > Note: `verify_engine.py` rebuilds `temporal`, `rx_audit_db`, and `demo_inventory_db` from scripts `01`–`03`. Re-run `python backend/setup_db.py --fresh --with-qa` (or `--clean-start`) afterward to restore scripts `04`–`06` and seeded data.
 
 * **Follow-up Checklist (Tarun-owned CLI/verification scripts — not modified here per §5):**
   * `attach_table.py`: reject empty CLI arguments (`db_name`/`table_name`) and reuse `backend/db.py:load_dotenv`.
