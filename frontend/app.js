@@ -1243,6 +1243,7 @@
     nameInput.autocomplete = "off";
     nameInput.spellcheck = false;
     nameInput.setAttribute("aria-label", "Column name");
+    nameInput.addEventListener("input", () => nameInput.removeAttribute("aria-invalid"));
 
     const typeSelect = document.createElement("select");
     typeSelect.className = "col-type-select";
@@ -1288,19 +1289,23 @@
   }
 
   function resetCreateDialog() {
+    els.createDialogForm.reset();
     els.createDialogError.hidden = true;
-    els.createDbName.value = "";
-    els.createTableName.value = "";
-    els.createPkCol.value = "id";
-    els.createPkType.value = "INT AUTO_INCREMENT";
-    els.createAutoAttach.checked = true;
+    els.createDbName.removeAttribute("aria-invalid");
+    els.createTableName.removeAttribute("aria-invalid");
+    els.createPkCol.removeAttribute("aria-invalid");
     els.createColsList.innerHTML = "";
     addCreateColumnRow("", "VARCHAR(120)", false);
+  }
+
+  for (const inp of [els.createDbName, els.createTableName, els.createPkCol]) {
+    inp.addEventListener("input", () => inp.removeAttribute("aria-invalid"));
   }
 
   els.btnOpenCreate.addEventListener("click", () => {
     resetCreateDialog();
     els.createDialog.showModal();
+    els.createDbName.focus();
   });
   els.createDialogClose.addEventListener("click", () => els.createDialog.close());
   els.createDialogCancel.addEventListener("click", () => els.createDialog.close());
@@ -1313,19 +1318,22 @@
     els.createDialogError.hidden = true;
     const dbName = els.createDbName.value.trim();
     if (!dbName) {
+      els.createDbName.setAttribute("aria-invalid", "true");
       els.createDialogError.textContent = "Database name is required.";
       els.createDialogError.hidden = false;
+      els.createDbName.focus();
       return;
     }
     await withBusy(els.btnCreateDbOnly, async () => {
       try {
-        await api("/api/databases", {
+        const res = await api("/api/databases", {
           method: "POST",
           body: JSON.stringify({ db_name: dbName }),
         });
+        const createdDb = res.db_name || dbName;
         els.createDialog.close();
         await refreshAll();
-        announce(`Database '${dbName}' is ready.`, "ok");
+        announce(`Database '${createdDb}' is ready. Use '+ New DB / Table' to add and attach tables in it.`, "ok");
       } catch (err) {
         if (!isAbortError(err)) {
           els.createDialogError.textContent = err.message;
@@ -1345,25 +1353,36 @@
     const autoAttach = els.createAutoAttach.checked;
 
     if (!dbName) {
+      els.createDbName.setAttribute("aria-invalid", "true");
       els.createDialogError.textContent = "Database name is required.";
       els.createDialogError.hidden = false;
+      els.createDbName.focus();
       return;
     }
     if (!tableName) {
+      els.createTableName.setAttribute("aria-invalid", "true");
       els.createDialogError.textContent = "Table name is required (or click 'Create DB Only').";
       els.createDialogError.hidden = false;
+      els.createTableName.focus();
       return;
     }
 
     const columns = [];
+    let firstColInput = null;
     for (const row of els.createColsList.querySelectorAll(".col-builder-row")) {
-      const colName = row.querySelector(".col-name-input").value.trim();
+      const colInput = row.querySelector(".col-name-input");
+      if (!firstColInput) firstColInput = colInput;
+      const colName = colInput.value.trim();
       const colType = row.querySelector(".col-type-select").value;
       const nullable = row.querySelector(".col-null-check").checked;
       if (!colName) continue;
       columns.push({ name: colName, type: colType, nullable });
     }
     if (!columns.length) {
+      if (firstColInput) {
+        firstColInput.setAttribute("aria-invalid", "true");
+        firstColInput.focus();
+      }
       els.createDialogError.textContent = "Add at least one column name.";
       els.createDialogError.hidden = false;
       return;
@@ -1371,7 +1390,7 @@
 
     await withBusy(els.createDialogSubmit, async () => {
       try {
-        await api("/api/tables", {
+        const res = await api("/api/tables", {
           method: "POST",
           body: JSON.stringify({
             db_name: dbName,
@@ -1382,17 +1401,19 @@
             columns,
           }),
         });
+        const actualDb = res.db_name || dbName;
+        const actualTable = res.table_name || tableName;
         if (autoAttach) {
-          state.dbName = dbName;
-          state.tableName = tableName;
+          state.dbName = actualDb;
+          state.tableName = actualTable;
           state.branchId = "main";
         }
         els.createDialog.close();
         await refreshAll();
         announce(
           autoAttach
-            ? `Created and attached ${dbName}.${tableName}.`
-            : `Created ${dbName}.${tableName} (use Attach Table to enable history).`,
+            ? `Created and attached ${actualDb}.${actualTable}.`
+            : `Created ${actualDb}.${actualTable} (use Attach Table to enable history).`,
           "ok"
         );
       } catch (err) {
@@ -1405,12 +1426,16 @@
   });
 
   // Attach Table Modal
+  for (const inp of [els.attachCustomDb, els.attachCustomTable]) {
+    inp.addEventListener("input", () => inp.removeAttribute("aria-invalid"));
+  }
   els.btnOpenAttach.addEventListener("click", () => {
-    els.attachCandidate.value = "";
-    els.attachCustomDb.value = "";
-    els.attachCustomTable.value = "";
+    els.attachDialogForm.reset();
+    els.attachCustomDb.removeAttribute("aria-invalid");
+    els.attachCustomTable.removeAttribute("aria-invalid");
     els.attachDialogError.hidden = true;
     els.attachDialog.showModal();
+    els.attachCandidate.focus();
   });
   els.attachDialogClose.addEventListener("click", () => els.attachDialog.close());
   els.attachDialogCancel.addEventListener("click", () => els.attachDialog.close());
@@ -1423,6 +1448,8 @@
       const [d, t] = val.split(".", 2);
       els.attachCustomDb.value = d;
       els.attachCustomTable.value = t;
+      els.attachCustomDb.removeAttribute("aria-invalid");
+      els.attachCustomTable.removeAttribute("aria-invalid");
     }
   });
   els.attachDialogForm.addEventListener("submit", async (ev) => {
@@ -1431,21 +1458,29 @@
     const dbName = els.attachCustomDb.value.trim();
     const tableName = els.attachCustomTable.value.trim();
     if (!dbName || !tableName) {
+      if (!dbName) {
+        els.attachCustomDb.setAttribute("aria-invalid", "true");
+        els.attachCustomDb.focus();
+      } else {
+        els.attachCustomTable.setAttribute("aria-invalid", "true");
+        els.attachCustomTable.focus();
+      }
       els.attachDialogError.textContent = "Database name and table name are required.";
       els.attachDialogError.hidden = false;
       return;
     }
     await withBusy(els.attachDialogSubmit, async () => {
       try {
-        await api("/api/attach", {
+        const res = await api("/api/attach", {
           method: "POST",
           body: JSON.stringify({ db_name: dbName, table_name: tableName }),
         });
-        state.dbName = dbName;
-        state.tableName = tableName;
+        state.dbName = res.db_name || dbName;
+        state.tableName = res.table_name || tableName;
+        state.branchId = "main";
         els.attachDialog.close();
         await refreshAll();
-        announce(`Attached audit triggers to ${dbName}.${tableName}.`, "ok");
+        announce(`Attached audit triggers to ${state.dbName}.${state.tableName}.`, "ok");
       } catch (err) {
         if (!isAbortError(err)) {
           els.attachDialogError.textContent = err.message;

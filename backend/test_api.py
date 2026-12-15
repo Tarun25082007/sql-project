@@ -68,7 +68,7 @@ class TemporalApiIntegrationTests(unittest.TestCase):
                 raw = resp.read().decode("utf-8")
                 ctype = resp.headers.get("Content-Type", "")
                 resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-                return resp.status, (json.loads(raw) if "application/json" in ctype else raw), resp_headers
+                return resp.status, (json.loads(raw) if raw and "application/json" in ctype else raw), resp_headers
         except urllib.error.HTTPError as err:
             raw = err.read().decode("utf-8")
             resp_headers = {k.lower(): v for k, v in err.headers.items()}
@@ -541,13 +541,92 @@ class TemporalApiIntegrationTests(unittest.TestCase):
             self.assertEqual(code, 200, tt)
             self.assertEqual(len(tt["rows"]), 1)
             self.assertEqual(tt["rows"][0]["student_name"], "Asha")
+
+            # Unattached table creation (including string "false") + manual attach flow
+            unattached_tbl = f"ut_unatt_{int(time.time() * 1000)}"
+            code, ut_res, _ = self._req(
+                "POST",
+                "/api/tables",
+                {
+                    "db_name": temp_db,
+                    "table_name": unattached_tbl,
+                    "pk_column": "code",
+                    "pk_type": "VARCHAR(64)",
+                    "auto_attach": False,
+                    "columns": [{"name": "label", "type": "VARCHAR(64)", "nullable": False}],
+                },
+            )
+            self.assertEqual(code, 201, ut_res)
+            self.assertFalse(ut_res["attached"])
+
+            code, dbs_after, _ = self._req("GET", "/api/databases")
+            self.assertEqual(code, 200)
+            unatt_pairs = {(u["db_name"].lower(), u["table_name"].lower()) for u in dbs_after["unattached"]}
+            self.assertIn((ut_res["db_name"].lower(), ut_res["table_name"].lower()), unatt_pairs)
+
+            code, att_res, _ = self._req(
+                "POST",
+                "/api/attach",
+                {"db_name": ut_res["db_name"], "table_name": ut_res["table_name"]},
+            )
+            self.assertEqual(code, 200, att_res)
+
+            # Mixed-case DB/table canonicalization: must not appear in unattached and verify-chain stays VALID
+            mixed_db = f"Ut_Mixed_DB_{int(time.time() * 1000)}"
+            mixed_tbl = "Ut_Mixed_Tbl"
+            try:
+                code, mix_res, _ = self._req(
+                    "POST",
+                    "/api/tables",
+                    {
+                        "db_name": mixed_db,
+                        "table_name": mixed_tbl,
+                        "pk_column": "id",
+                        "pk_type": "INT AUTO_INCREMENT",
+                        "auto_attach": True,
+                        "columns": [{"name": "title", "type": "VARCHAR(80)", "nullable": False}],
+                    },
+                )
+                self.assertEqual(code, 201, mix_res)
+                canon_db = mix_res["db_name"]
+                canon_tbl = mix_res["table_name"]
+
+                code, dbs_mix, _ = self._req("GET", "/api/databases")
+                self.assertEqual(code, 200)
+                unatt_mix = {(u["db_name"].lower(), u["table_name"].lower()) for u in dbs_mix["unattached"]}
+                self.assertNotIn((canon_db.lower(), canon_tbl.lower()), unatt_mix)
+
+                code, mix_ins, _ = self._req(
+                    "POST",
+                    "/api/rows",
+                    {
+                        "db_name": canon_db,
+                        "table_name": canon_tbl,
+                        "branch_id": "main",
+                        "actor": "ut_mixed",
+                        "data": {"title": "Canonical Row"},
+                    },
+                )
+                self.assertEqual(code, 201, mix_ins)
+
+                code, ver_mix, _ = self._req(
+                    "GET",
+                    f"/api/verify-chain?db={urllib.parse.quote(canon_db)}",
+                )
+                self.assertEqual(code, 200, ver_mix)
+                self.assertEqual(ver_mix["chain_status"], "VALID", ver_mix)
+            finally:
+                with db_mod.connection_scope() as (conn, cur):
+                    cur.execute(f"DROP DATABASE IF EXISTS {db_mod.quote_ident(mixed_db)}")
+                    cur.execute("DELETE FROM temporal.tables_reg WHERE LOWER(db_name) = LOWER(%s)", (mixed_db,))
+                    conn.commit()
         finally:
             with db_mod.connection_scope() as (conn, cur):
                 cur.execute(f"DROP DATABASE IF EXISTS {db_mod.quote_ident(temp_db)}")
                 cur.execute(f"DROP TABLE IF EXISTS demo_inventory_db.{db_mod.quote_ident(temp_tbl)}")
                 cur.execute(
-                    "DELETE FROM temporal.tables_reg WHERE db_name = 'demo_inventory_db' AND table_name = %s",
-                    (temp_tbl,),
+                    "DELETE FROM temporal.tables_reg WHERE LOWER(db_name) = LOWER(%s) OR (db_name = 'demo_inventory_db' AND table_name = %s)",
+                    (temp_db, temp_tbl),
                 )
                 conn.commit()
 

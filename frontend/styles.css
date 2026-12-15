@@ -246,8 +246,8 @@ h2, h3, h4, h5 {
 }
 
 .selector-actions {
-  align-self: center;
-  padding-block-start: 1.55rem;
+  grid-column: 1 / -1;
+  padding-block-start: 0.15rem;
 }
 
 .inline-form {
@@ -344,10 +344,17 @@ textarea[aria-invalid="true"] {
   transition: background-color 150ms ease-out, border-color 150ms ease-out, opacity 150ms ease-out;
 }
 
-.btn:disabled,
-.btn[aria-busy="true"] {
-  opacity: 0.6;
+.btn:disabled {
+  background: #e2e8f0;
+  color: #475569;
+  border-color: #cbd5e1;
+  opacity: 1;
   cursor: not-allowed;
+}
+
+.btn[aria-busy="true"] {
+  opacity: 0.72;
+  cursor: wait;
 }
 
 .btn-primary {

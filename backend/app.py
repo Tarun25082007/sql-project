@@ -495,6 +495,11 @@ class TemporalHandler(BaseHTTPRequestHandler):
             )
             schemas = [row[0] for row in cur.fetchall()]
 
+            cur.execute("SELECT @@lower_case_table_names")
+            lctn_row = cur.fetchone()
+            case_insensitive = bool(lctn_row and int(lctn_row[0]) != 0)
+            reg_keys = {(d.lower(), t.lower()) for d, t in reg_set} if case_insensitive else reg_set
+
             cur.execute(
                 f"""
                 SELECT t.TABLE_SCHEMA, t.TABLE_NAME
@@ -508,7 +513,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             unattached = [
                 {"db_name": db_n, "table_name": tbl_n}
                 for db_n, tbl_n in cur.fetchall()
-                if (db_n, tbl_n) not in reg_set
+                if ((db_n.lower(), tbl_n.lower()) if case_insensitive else (db_n, tbl_n)) not in reg_keys
             ]
             self._send_json(
                 HTTPStatus.OK,
@@ -555,6 +560,31 @@ class TemporalHandler(BaseHTTPRequestHandler):
         conn.commit()
         return len(statements)
 
+    @staticmethod
+    def _resolve_canonical_schema(cur, db_name: str) -> str:
+        cur.execute(
+            "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = %s LIMIT 1",
+            (db_name,),
+        )
+        row = cur.fetchone()
+        return str(row[0]) if row else db_name
+
+    @staticmethod
+    def _resolve_canonical_table(cur, db_name: str, table_name: str) -> tuple[str, str]:
+        cur.execute(
+            """
+            SELECT TABLE_SCHEMA, TABLE_NAME
+              FROM INFORMATION_SCHEMA.TABLES
+             WHERE TABLE_SCHEMA = %s
+               AND TABLE_NAME = %s
+               AND TABLE_TYPE = 'BASE TABLE'
+             LIMIT 1
+            """,
+            (db_name, table_name),
+        )
+        row = cur.fetchone()
+        return (str(row[0]), str(row[1])) if row else (db_name, table_name)
+
     def _handle_create_database(self, body: dict[str, Any]) -> None:
         db_name = _validate_ident(body.get("db_name"), "database name")
         if db_name.lower() in SYSTEM_SCHEMAS:
@@ -565,6 +595,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 f"CREATE DATABASE IF NOT EXISTS {db_mod.quote_ident(db_name)} "
                 "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
             )
+            db_name = self._resolve_canonical_schema(cur, db_name)
             db_mod.call_proc_dicts(cur, "temporal.sp_init_db", (db_name,))
             conn.commit()
             self._send_json(HTTPStatus.CREATED, {"db_name": db_name})
@@ -597,13 +628,18 @@ class TemporalHandler(BaseHTTPRequestHandler):
             col_defs.append(f"{db_mod.quote_ident(cname)} {ctype} {nullable_sql}")
         col_defs.append(f"PRIMARY KEY ({db_mod.quote_ident(pk_column)})")
 
-        auto_attach = bool(body.get("auto_attach", True))
+        raw_auto = body.get("auto_attach", True)
+        if isinstance(raw_auto, str):
+            auto_attach = raw_auto.strip().lower() not in ("", "0", "false", "no")
+        else:
+            auto_attach = bool(raw_auto)
 
         with db_mod.connection_scope() as (conn, cur):
             cur.execute(
                 f"CREATE DATABASE IF NOT EXISTS {db_mod.quote_ident(db_name)} "
                 "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
             )
+            db_name = self._resolve_canonical_schema(cur, db_name)
             cur.execute(
                 """
                 SELECT COUNT(*)
@@ -620,6 +656,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 f"({', '.join(col_defs)}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
             )
             cur.execute(ddl)
+            db_name, table_name = self._resolve_canonical_table(cur, db_name, table_name)
             if auto_attach:
                 stmt_count = self._attach_table(conn, cur, db_name, table_name)
             else:
@@ -644,6 +681,7 @@ class TemporalHandler(BaseHTTPRequestHandler):
             raise ValueError("'db_name' and 'table_name' are required")
 
         with db_mod.connection_scope() as (conn, cur):
+            db_name, table_name = self._resolve_canonical_table(cur, db_name, table_name)
             stmt_count = self._attach_table(conn, cur, db_name, table_name)
             self._send_json(
                 HTTPStatus.OK,
