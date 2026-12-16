@@ -281,6 +281,13 @@ class TemporalApiIntegrationTests(unittest.TestCase):
             self.assertEqual(code, 200, m2)
             self.assertEqual(m2["results"][0][0]["merge_status"], "MERGED")
 
+            code, live_rows, _ = self._req("GET", "/api/rows?db=demo_inventory_db&table=items&branch=main")
+            self.assertEqual(code, 200)
+            self.assertEqual(live_rows["source"], "live_table")
+            matched_live = [r for r in live_rows["rows"] if str(r["item_id"]) == str(pk_val)]
+            self.assertEqual(len(matched_live), 1)
+            self.assertEqual(matched_live[0]["stock"], 70)
+
             code, vc, _ = self._req("GET", "/api/verify-chain?db=demo_inventory_db")
             self.assertEqual(code, 200)
             self.assertEqual(vc["chain_status"], "VALID")
@@ -704,6 +711,114 @@ class TemporalApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(coerced_big, 9007199254740993)
         self.assertIn("9007199254740993", api_app._dumps_json_exact({"big_id": coerced_big}))
+
+    def test_11_branch_defaults_live_sync_filters_and_cli(self) -> None:
+        import subprocess
+
+        # 1. Verify-chain with uppercase DB name stays VALID
+        code, vc, _ = self._req("GET", "/api/verify-chain?db=RX_AUDIT_DB")
+        self.assertEqual(code, 200, vc)
+        self.assertEqual(vc["chain_status"], "VALID")
+
+        # 2. Conflicts status filtering & invalid status rejection
+        code, _, _ = self._req("GET", "/api/conflicts?db=demo_inventory_db&status=INVALID")
+        self.assertEqual(code, 400)
+        code, res_c, _ = self._req("GET", "/api/conflicts?db=demo_inventory_db&status=RESOLVED")
+        self.assertEqual(code, 200)
+        self.assertTrue(all(c["status"] == "RESOLVED" for c in res_c["conflicts"]))
+
+        # 3. Branch insert fills defaults, rejects CLOSED branch, and merges into main live table
+        branch_id = f"ut_sync_{int(time.time() * 1000)}"
+        closed_branch = f"ut_closed_{int(time.time() * 1000)}"
+        inserted_pk = None
+        try:
+            code, _b1, _ = self._req(
+                "POST",
+                "/api/branches",
+                {"db_name": "rx_audit_db", "branch_id": branch_id, "parent_branch_id": "main", "created_by": "ut"},
+            )
+            self.assertEqual(code, 201)
+
+            code, _b2, _ = self._req(
+                "POST",
+                "/api/branches",
+                {"db_name": "rx_audit_db", "branch_id": closed_branch, "parent_branch_id": "main", "created_by": "ut"},
+            )
+            self.assertEqual(code, 201)
+            code, _, _ = self._req("POST", "/api/branches/close", {"db_name": "rx_audit_db", "branch_id": closed_branch})
+            self.assertEqual(code, 200)
+
+            code, _, _ = self._req(
+                "POST",
+                "/api/rows",
+                {
+                    "db_name": "rx_audit_db",
+                    "table_name": "prescriptions",
+                    "branch_id": closed_branch,
+                    "actor": "ut",
+                    "data": {"patient_id": 1, "doctor_id": 1, "drug_name": "TestDrug", "dosage": "10mg", "frequency": "Daily"},
+                },
+            )
+            self.assertEqual(code, 400)
+
+            # Omit defaulted 'status' and nullable 'notes' on active branch
+            code, ins, _ = self._req(
+                "POST",
+                "/api/rows",
+                {
+                    "db_name": "rx_audit_db",
+                    "table_name": "prescriptions",
+                    "branch_id": branch_id,
+                    "actor": "ut_branch",
+                    "data": {"patient_id": 1, "doctor_id": 1, "drug_name": "SyncedDrug", "dosage": "25mg", "frequency": "Once daily"},
+                },
+            )
+            self.assertEqual(code, 201, ins)
+            inserted_pk = ins["inserted_pk"]
+
+            code, b_rows, _ = self._req("GET", f"/api/rows?db=rx_audit_db&table=prescriptions&branch={branch_id}")
+            self.assertEqual(code, 200)
+            b_match = [r for r in b_rows["rows"] if str(r["prescription_id"]) == str(inserted_pk)]
+            self.assertEqual(len(b_match), 1)
+            self.assertEqual(b_match[0]["status"], "ACTIVE")
+            self.assertIsNone(b_match[0]["notes"])
+
+            # Merge branch into main and verify live table on main reflects the inserted row
+            code, m_res, _ = self._req(
+                "POST",
+                "/api/merge",
+                {"db_name": "rx_audit_db", "table_name": "prescriptions", "source_branch": branch_id, "target_branch": "main", "actor": "ut_merger"},
+            )
+            self.assertEqual(code, 200, m_res)
+            self.assertEqual(m_res["results"][0][0]["merge_status"], "MERGED")
+
+            code, main_rows, _ = self._req("GET", "/api/rows?db=rx_audit_db&table=prescriptions&branch=main")
+            self.assertEqual(code, 200)
+            self.assertEqual(main_rows["source"], "live_table")
+            m_match = [r for r in main_rows["rows"] if str(r["prescription_id"]) == str(inserted_pk)]
+            self.assertEqual(len(m_match), 1)
+            self.assertEqual(m_match[0]["drug_name"], "SyncedDrug")
+            self.assertEqual(m_match[0]["status"], "ACTIVE")
+
+            code, vc2, _ = self._req("GET", "/api/verify-chain?db=rx_audit_db")
+            self.assertEqual(code, 200)
+            self.assertEqual(vc2["chain_status"], "VALID")
+        finally:
+            if inserted_pk is not None:
+                self._req(
+                    "DELETE",
+                    "/api/rows",
+                    {"db_name": "rx_audit_db", "table_name": "prescriptions", "branch_id": "main", "actor": "ut_cleanup", "pk_value": inserted_pk},
+                )
+
+        # 4. attach_table.py rejects empty arguments cleanly without traceback
+        proc = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "attach_table.py"), "   ", "items"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotIn("Traceback", proc.stderr)
 
 
 if __name__ == "__main__":

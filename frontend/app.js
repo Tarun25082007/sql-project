@@ -810,11 +810,13 @@
     state.activeConflict = conflict;
     els.conflictDialogSubtitle.textContent =
       `Conflict #${conflict.conflict_id} • ${conflict.db_name}.${conflict.table_name} (PK=${conflict.entity_pk}) • ${conflict.source_branch} → ${conflict.target_branch}`;
-    els.conflictSnapBase.textContent = JSON.stringify(conflict.base_snapshot, null, 2);
-    els.conflictSnapSource.textContent = JSON.stringify(conflict.source_snapshot, null, 2);
-    els.conflictSnapTarget.textContent = JSON.stringify(conflict.target_snapshot, null, 2);
+    const fmtSnap = (snap) => (snap === null || snap === undefined ? "— (row absent)" : JSON.stringify(snap, null, 2));
+    els.conflictSnapBase.textContent = fmtSnap(conflict.base_snapshot);
+    els.conflictSnapSource.textContent = fmtSnap(conflict.source_snapshot);
+    els.conflictSnapTarget.textContent = fmtSnap(conflict.target_snapshot);
     const seedManual = conflict.source_snapshot || conflict.target_snapshot || conflict.base_snapshot || {};
     els.conflictManualJson.value = JSON.stringify(seedManual, null, 2);
+    els.conflictManualJson.dataset.dirty = "0";
     const firstRadio = els.conflictDialogForm.querySelector('input[name="resolution_choice"][value="SOURCE"]');
     if (firstRadio) firstRadio.checked = true;
     els.conflictManualWrap.hidden = true;
@@ -908,9 +910,10 @@
       control.dataset.dataType = dtype;
       control.dataset.defaultGenerated = col.default_generated ? "1" : "0";
 
-      if (!col.nullable && col.default === null && !col.default_generated) {
+      if (!col.nullable && !col.default_generated) {
         control.required = true;
       }
+      control.setAttribute("aria-invalid", "false");
 
       if (mode === "edit" && record[col.name] !== undefined && record[col.name] !== null) {
         const rawVal = record[col.name];
@@ -925,9 +928,8 @@
         control.value = String(col.default);
       }
 
-      const clearErrorEvent = control.tagName === "SELECT" ? "change" : "input";
       control.addEventListener(clearErrorEvent, () => {
-        control.removeAttribute("aria-invalid");
+        control.setAttribute("aria-invalid", "false");
         control.setCustomValidity("");
       });
 
@@ -958,7 +960,17 @@
     );
     const tbody = els.timelineTable.querySelector("tbody");
     tbody.innerHTML = "";
-    for (const iv of data.intervals || []) {
+    const intervals = data.intervals || [];
+    if (!intervals.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "muted";
+      td.textContent = `No writes recorded directly on branch '${state.branchId}' for this record yet.`;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    for (const iv of intervals) {
       const tr = document.createElement("tr");
       tr.appendChild(createCell("th", String(iv.ledger_id), "mono", "Ledger ID"));
       const opTd = document.createElement("td");
@@ -1038,6 +1050,7 @@
   els.selectTable.addEventListener("change", async () => {
     state.tableName = els.selectTable.value;
     els.ttTimestamp.value = "";
+    resetDiffPlaceholder();
     const { epoch, signal } = startViewEpoch();
     try {
       await Promise.all([
@@ -1368,21 +1381,21 @@
     }
 
     const columns = [];
-    let firstColInput = null;
     for (const row of els.createColsList.querySelectorAll(".col-builder-row")) {
       const colInput = row.querySelector(".col-name-input");
-      if (!firstColInput) firstColInput = colInput;
       const colName = colInput.value.trim();
       const colType = row.querySelector(".col-type-select").value;
       const nullable = row.querySelector(".col-null-check").checked;
-      if (!colName) continue;
+      if (!colName) {
+        colInput.setAttribute("aria-invalid", "true");
+        colInput.focus();
+        els.createDialogError.textContent = "Fill in every column name or remove unused column rows.";
+        els.createDialogError.hidden = false;
+        return;
+      }
       columns.push({ name: colName, type: colType, nullable });
     }
     if (!columns.length) {
-      if (firstColInput) {
-        firstColInput.setAttribute("aria-invalid", "true");
-        firstColInput.focus();
-      }
       els.createDialogError.textContent = "Add at least one column name.";
       els.createDialogError.hidden = false;
       return;
@@ -1502,11 +1515,14 @@
     els.conflictDialog.returnValue = "";
     state.activeConflict = null;
   });
+  els.conflictManualJson.addEventListener("input", () => {
+    els.conflictManualJson.dataset.dirty = "1";
+  });
   for (const radio of els.conflictDialogForm.querySelectorAll('input[name="resolution_choice"]')) {
     radio.addEventListener("change", () => {
       els.conflictManualWrap.hidden = radio.value !== "MANUAL" || !radio.checked;
       els.conflictDialogError.hidden = true;
-      if (radio.checked && state.activeConflict) {
+      if (radio.checked && state.activeConflict && els.conflictManualJson.dataset.dirty !== "1") {
         if (radio.value === "SOURCE") {
           const snap = state.activeConflict.source_snapshot || state.activeConflict.base_snapshot || {};
           els.conflictManualJson.value = JSON.stringify(snap, null, 2);
@@ -1552,22 +1568,28 @@
     });
   });
 
+  function syncNewBranchError(show) {
+    els.newBranchErr.hidden = !show;
+    els.newBranchId.setAttribute("aria-invalid", show ? "true" : "false");
+    if (show) {
+      els.newBranchId.setAttribute("aria-describedby", "new-branch-err");
+    } else {
+      els.newBranchId.removeAttribute("aria-describedby");
+    }
+  }
+
   // Branch Create / Diff / Merge wiring (calls Farhan's SPs)
   els.newBranchId.addEventListener("blur", () => {
-    const ok = els.newBranchId.checkValidity();
-    els.newBranchErr.hidden = ok;
-    if (!ok) els.newBranchId.setAttribute("aria-invalid", "true");
+    syncNewBranchError(!els.newBranchId.checkValidity());
   });
   els.newBranchId.addEventListener("input", () => {
-    els.newBranchErr.hidden = true;
-    els.newBranchId.removeAttribute("aria-invalid");
+    syncNewBranchError(false);
   });
 
   els.createBranchForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (!els.newBranchId.checkValidity()) {
-      els.newBranchErr.hidden = false;
-      els.newBranchId.setAttribute("aria-invalid", "true");
+      syncNewBranchError(true);
       els.newBranchId.focus();
       return;
     }
@@ -1583,8 +1605,7 @@
           }),
         });
         els.createBranchForm.reset();
-        els.newBranchErr.hidden = true;
-        els.newBranchId.removeAttribute("aria-invalid");
+        syncNewBranchError(false);
         await refreshAll();
         announce("Branch created via stored procedure.", "ok");
       } catch (err) {
@@ -1647,7 +1668,16 @@
         }
         tbl.appendChild(tbody);
         wrap.appendChild(tbl);
-        els.diffOutput.replaceChildren(wrap);
+        const frag = document.createDocumentFragment();
+        const firstRow = diffRows[0];
+        if (firstRow && (firstRow.ancestor_branch || firstRow.base_timestamp)) {
+          const meta = document.createElement("p");
+          meta.className = "diff-meta";
+          meta.textContent = `Ancestor: ${firstRow.ancestor_branch || "—"} • Base cutover: ${firstRow.base_timestamp || "—"} • ${diffRows.length} change(s)`;
+          frag.appendChild(meta);
+        }
+        frag.appendChild(wrap);
+        els.diffOutput.replaceChildren(frag);
       } catch (err) {
         if (!isAbortError(err)) {
           els.diffOutput.textContent = err.message;

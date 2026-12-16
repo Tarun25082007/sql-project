@@ -113,95 +113,110 @@ CREATE TRIGGER rx_audit_db.trg_ai_patients
 AFTER INSERT ON rx_audit_db.patients
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'patients', CAST(NEW.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', NEW.patient_id, 'full_name', NEW.full_name, 'date_of_birth', NEW.date_of_birth, 'allergies', NEW.allergies), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'patients', CAST(NEW.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', NEW.patient_id, 'full_name', NEW.full_name, 'date_of_birth', NEW.date_of_birth, 'allergies', NEW.allergies), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER rx_audit_db.trg_au_patients
 AFTER UPDATE ON rx_audit_db.patients
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'patients', CAST(NEW.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', NEW.patient_id, 'full_name', NEW.full_name, 'date_of_birth', NEW.date_of_birth, 'allergies', NEW.allergies), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'patients', CAST(NEW.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', NEW.patient_id, 'full_name', NEW.full_name, 'date_of_birth', NEW.date_of_birth, 'allergies', NEW.allergies), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER rx_audit_db.trg_ad_patients
 AFTER DELETE ON rx_audit_db.patients
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'patients', CAST(OLD.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', OLD.patient_id, 'full_name', OLD.full_name, 'date_of_birth', OLD.date_of_birth, 'allergies', OLD.allergies), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'patients', CAST(OLD.patient_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('patient_id', OLD.patient_id, 'full_name', OLD.full_name, 'date_of_birth', OLD.date_of_birth, 'allergies', OLD.allergies), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 -- rx_audit_db.doctors triggers
 CREATE TRIGGER rx_audit_db.trg_ai_doctors
 AFTER INSERT ON rx_audit_db.doctors
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'doctors', CAST(NEW.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', NEW.doctor_id, 'full_name', NEW.full_name, 'license_no', NEW.license_no, 'specialty', NEW.specialty), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'doctors', CAST(NEW.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', NEW.doctor_id, 'full_name', NEW.full_name, 'license_no', NEW.license_no, 'specialty', NEW.specialty), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER rx_audit_db.trg_au_doctors
 AFTER UPDATE ON rx_audit_db.doctors
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'doctors', CAST(NEW.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', NEW.doctor_id, 'full_name', NEW.full_name, 'license_no', NEW.license_no, 'specialty', NEW.specialty), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'doctors', CAST(NEW.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', NEW.doctor_id, 'full_name', NEW.full_name, 'license_no', NEW.license_no, 'specialty', NEW.specialty), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER rx_audit_db.trg_ad_doctors
 AFTER DELETE ON rx_audit_db.doctors
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'doctors', CAST(OLD.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', OLD.doctor_id, 'full_name', OLD.full_name, 'license_no', OLD.license_no, 'specialty', OLD.specialty), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'doctors', CAST(OLD.doctor_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('doctor_id', OLD.doctor_id, 'full_name', OLD.full_name, 'license_no', OLD.license_no, 'specialty', OLD.specialty), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 -- rx_audit_db.prescriptions triggers
 CREATE TRIGGER rx_audit_db.trg_ai_prescriptions
 AFTER INSERT ON rx_audit_db.prescriptions
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'prescriptions', CAST(NEW.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', NEW.prescription_id, 'patient_id', NEW.patient_id, 'doctor_id', NEW.doctor_id, 'drug_name', NEW.drug_name, 'dosage', NEW.dosage, 'frequency', NEW.frequency, 'status', NEW.status, 'notes', NEW.notes), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'prescriptions', CAST(NEW.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', NEW.prescription_id, 'patient_id', NEW.patient_id, 'doctor_id', NEW.doctor_id, 'drug_name', NEW.drug_name, 'dosage', NEW.dosage, 'frequency', NEW.frequency, 'status', NEW.status, 'notes', NEW.notes), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER rx_audit_db.trg_au_prescriptions
 AFTER UPDATE ON rx_audit_db.prescriptions
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'prescriptions', CAST(NEW.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', NEW.prescription_id, 'patient_id', NEW.patient_id, 'doctor_id', NEW.doctor_id, 'drug_name', NEW.drug_name, 'dosage', NEW.dosage, 'frequency', NEW.frequency, 'status', NEW.status, 'notes', NEW.notes), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'prescriptions', CAST(NEW.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', NEW.prescription_id, 'patient_id', NEW.patient_id, 'doctor_id', NEW.doctor_id, 'drug_name', NEW.drug_name, 'dosage', NEW.dosage, 'frequency', NEW.frequency, 'status', NEW.status, 'notes', NEW.notes), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER rx_audit_db.trg_ad_prescriptions
 AFTER DELETE ON rx_audit_db.prescriptions
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('rx_audit_db', 'prescriptions', CAST(OLD.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', OLD.prescription_id, 'patient_id', OLD.patient_id, 'doctor_id', OLD.doctor_id, 'drug_name', OLD.drug_name, 'dosage', OLD.dosage, 'frequency', OLD.frequency, 'status', OLD.status, 'notes', OLD.notes), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'rx_audit_db', 'prescriptions', CAST(OLD.prescription_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('prescription_id', OLD.prescription_id, 'patient_id', OLD.patient_id, 'doctor_id', OLD.doctor_id, 'drug_name', OLD.drug_name, 'dosage', OLD.dosage, 'frequency', OLD.frequency, 'status', OLD.status, 'notes', OLD.notes), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 -- demo_inventory_db.warehouses triggers
 CREATE TRIGGER demo_inventory_db.trg_ai_warehouses
 AFTER INSERT ON demo_inventory_db.warehouses
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'warehouses', CAST(NEW.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', NEW.warehouse_id, 'code', NEW.code, 'location', NEW.location), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'demo_inventory_db', 'warehouses', CAST(NEW.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', NEW.warehouse_id, 'code', NEW.code, 'location', NEW.location), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER demo_inventory_db.trg_au_warehouses
 AFTER UPDATE ON demo_inventory_db.warehouses
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'warehouses', CAST(NEW.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', NEW.warehouse_id, 'code', NEW.code, 'location', NEW.location), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'demo_inventory_db', 'warehouses', CAST(NEW.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', NEW.warehouse_id, 'code', NEW.code, 'location', NEW.location), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER demo_inventory_db.trg_ad_warehouses
 AFTER DELETE ON demo_inventory_db.warehouses
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'warehouses', CAST(OLD.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', OLD.warehouse_id, 'code', OLD.code, 'location', OLD.location), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'demo_inventory_db', 'warehouses', CAST(OLD.warehouse_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('warehouse_id', OLD.warehouse_id, 'code', OLD.code, 'location', OLD.location), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 -- demo_inventory_db.items triggers
 CREATE TRIGGER demo_inventory_db.trg_ai_items
 AFTER INSERT ON demo_inventory_db.items
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'items', CAST(NEW.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', NEW.item_id, 'warehouse_id', NEW.warehouse_id, 'sku', NEW.sku, 'item_name', NEW.item_name, 'stock', NEW.stock, 'unit_price', NEW.unit_price), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'demo_inventory_db', 'items', CAST(NEW.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', NEW.item_id, 'warehouse_id', NEW.warehouse_id, 'sku', NEW.sku, 'item_name', NEW.item_name, 'stock', NEW.stock, 'unit_price', NEW.unit_price), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER demo_inventory_db.trg_au_items
 AFTER UPDATE ON demo_inventory_db.items
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'items', CAST(NEW.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', NEW.item_id, 'warehouse_id', NEW.warehouse_id, 'sku', NEW.sku, 'item_name', NEW.item_name, 'stock', NEW.stock, 'unit_price', NEW.unit_price), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'demo_inventory_db', 'items', CAST(NEW.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', NEW.item_id, 'warehouse_id', NEW.warehouse_id, 'sku', NEW.sku, 'item_name', NEW.item_name, 'stock', NEW.stock, 'unit_price', NEW.unit_price), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER demo_inventory_db.trg_ad_items
 AFTER DELETE ON demo_inventory_db.items
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('demo_inventory_db', 'items', CAST(OLD.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', OLD.item_id, 'warehouse_id', OLD.warehouse_id, 'sku', OLD.sku, 'item_name', OLD.item_name, 'stock', OLD.stock, 'unit_price', OLD.unit_price), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'demo_inventory_db', 'items', CAST(OLD.item_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('item_id', OLD.item_id, 'warehouse_id', OLD.warehouse_id, 'sku', OLD.sku, 'item_name', OLD.item_name, 'stock', OLD.stock, 'unit_price', OLD.unit_price), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 DELIMITER ;
 

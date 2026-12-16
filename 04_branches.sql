@@ -259,6 +259,11 @@ BEGIN
   SET v_branch_id = TRIM(COALESCE(p_branch_id, ''));
   SET v_entity_pk = TRIM(COALESCE(p_entity_pk, ''));
 
+  IF v_branch_id = 'main' THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Cannot write branch delta directly to live branch main; use standard SQL DML on main';
+  END IF;
+
   SELECT status
     INTO v_branch_status
     FROM branches
@@ -397,6 +402,11 @@ BEGIN
   SET v_cols = TRIM(COALESCE(p_columns, ''));
   SET v_vals = TRIM(COALESCE(p_values, ''));
 
+  IF v_branch_id = 'main' THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Cannot use sp_branch_insert on live branch main; use standard SQL INSERT on main';
+  END IF;
+
   SELECT status
     INTO v_branch_status
     FROM branches
@@ -465,7 +475,7 @@ BEGIN
   );
 
   IF v_has_pk = 0 AND v_is_auto > 0 THEN
-    SET v_lock_name = CONCAT('te_pk:', v_db_name, '.', v_table_name);
+    SET v_lock_name = CONCAT('te_pk:', LEFT(SHA2(CONCAT(v_db_name, CHAR(0), v_table_name), 256), 48));
     SELECT GET_LOCK(v_lock_name, 5) INTO v_got_lock;
     IF v_got_lock <> 1 THEN
       SIGNAL SQLSTATE '45000'
@@ -572,6 +582,11 @@ BEGIN
   SET v_branch_id = TRIM(COALESCE(p_branch_id, ''));
   SET v_entity_pk = TRIM(COALESCE(p_entity_pk, ''));
   SET v_set_clause = TRIM(COALESCE(p_set_clause, ''));
+
+  IF v_branch_id = 'main' THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Cannot use sp_branch_update on live branch main; use standard SQL UPDATE on main';
+  END IF;
 
   SELECT status
     INTO v_branch_status
@@ -717,7 +732,7 @@ BEGIN
 
   DROP TEMPORARY TABLE IF EXISTS tmp_branch_row;
 
-  IF v_new_pk <> v_entity_pk THEN
+  IF NOT (v_new_pk <=> v_entity_pk) THEN
     SIGNAL SQLSTATE '45000'
       SET MESSAGE_TEXT = 'Cannot change primary key column in sp_branch_update';
   END IF;
@@ -740,12 +755,51 @@ BEGIN
   DECLARE v_table_name VARCHAR(64);
   DECLARE v_branch_id VARCHAR(64);
   DECLARE v_entity_pk VARCHAR(128);
+  DECLARE v_branch_status VARCHAR(16) DEFAULT NULL;
+  DECLARE v_pk_col VARCHAR(64) DEFAULT NULL;
   DECLARE v_cur_op VARCHAR(16) DEFAULT NULL;
 
   SET v_db_name = TRIM(COALESCE(p_db_name, ''));
   SET v_table_name = TRIM(COALESCE(p_table_name, ''));
   SET v_branch_id = TRIM(COALESCE(p_branch_id, ''));
   SET v_entity_pk = TRIM(COALESCE(p_entity_pk, ''));
+
+  IF v_branch_id = 'main' THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Cannot use sp_branch_delete on live branch main; use standard SQL DELETE on main';
+  END IF;
+
+  SELECT status
+    INTO v_branch_status
+    FROM branches
+   WHERE db_name = v_db_name
+     AND branch_id = v_branch_id;
+
+  IF v_branch_status IS NULL THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Branch does not exist for target database';
+  END IF;
+
+  IF v_branch_status <> 'ACTIVE' THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Cannot write to a non-ACTIVE branch';
+  END IF;
+
+  SELECT MAX(pk_column)
+    INTO v_pk_col
+    FROM tables_reg
+   WHERE db_name = v_db_name
+     AND table_name = v_table_name;
+
+  IF v_pk_col IS NULL THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Target table is not registered in temporal';
+  END IF;
+
+  IF v_entity_pk = '' THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'p_entity_pk is required';
+  END IF;
 
   WITH RECURSIVE branch_lineage AS (
     SELECT

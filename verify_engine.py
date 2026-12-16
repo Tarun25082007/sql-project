@@ -14,48 +14,18 @@ from mysql.connector import errors as mysql_errors
 
 
 ROOT = Path(__file__).resolve().parent
+BACKEND_DIR = ROOT / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from db import execute_sql_script, load_dotenv  # noqa: E402
 
 
-def load_dotenv(env_path: Path) -> None:
-    """Load key=value pairs from .env into os.environ if not already set."""
-    if not env_path.is_file():
-        return
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-def execute_sql_script(cursor, sql_path: Path) -> None:
-    """Execute a MySQL script supporting DELIMITER directives."""
-    delimiter = ";"
-    buffer = []
-
-    for raw_line in sql_path.read_text(encoding="utf-8").splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("--"):
-            continue
-        if stripped.upper().startswith("DELIMITER "):
-            delimiter = stripped.split(None, 1)[1].strip()
-            continue
-
-        buffer.append(raw_line)
-        joined = "\n".join(buffer)
-        if joined.rstrip().endswith(delimiter):
-            stmt = joined.rstrip()[: -len(delimiter)].strip()
-            buffer.clear()
-            if stmt:
-                cursor.execute(stmt)
-                while cursor.nextset():
-                    pass
-
-    leftover = "\n".join(buffer).strip()
-    if leftover:
-        cursor.execute(leftover)
-        while cursor.nextset():
-            pass
+CORE_SQL_SCRIPTS = (
+    "01_schema.sql",
+    "02_triggers.sql",
+    "03_time_travel.sql",
+)
 
 
 def get_connection(database: str | None = None):
@@ -111,6 +81,11 @@ def report(label: str, passed: bool, detail: str = "") -> bool:
 
 def main() -> int:
     load_dotenv(ROOT / ".env")
+    missing = [fname for fname in CORE_SQL_SCRIPTS if not (ROOT / fname).is_file()]
+    if missing:
+        print(f"[ERROR] Missing required SQL script(s): {', '.join(missing)}", file=sys.stderr)
+        return 1
+
     all_passed = True
 
     conn = get_connection()
@@ -120,11 +95,7 @@ def main() -> int:
     try:
         # 1. Drop and rebuild temporal
         cur.execute("DROP DATABASE IF EXISTS temporal")
-        for sql_file in (
-            "01_schema.sql",
-            "02_triggers.sql",
-            "03_time_travel.sql",
-        ):
+        for sql_file in CORE_SQL_SCRIPTS:
             execute_sql_script(cur, ROOT / sql_file)
         all_passed &= report("Rebuild temporal from 01-03 SQL scripts", True)
 

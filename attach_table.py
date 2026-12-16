@@ -7,19 +7,12 @@ import warnings
 from pathlib import Path
 import mysql.connector
 
+ROOT_DIR = Path(__file__).resolve().parent
+BACKEND_DIR = ROOT_DIR / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
-def load_dotenv(env_path: Path) -> None:
-    """Load key=value pairs from .env into os.environ if not already set."""
-    if not env_path.is_file():
-        return
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        os.environ.setdefault(key, value)
+from db import load_dotenv  # noqa: E402
 
 
 def main() -> int:
@@ -27,10 +20,13 @@ def main() -> int:
         print("Usage: python attach_table.py <db_name> <table_name>", file=sys.stderr)
         return 1
 
-    db_name = sys.argv[1]
-    table_name = sys.argv[2]
+    db_name = sys.argv[1].strip()
+    table_name = sys.argv[2].strip()
+    if not db_name or not table_name:
+        print("Error: <db_name> and <table_name> must be non-empty.", file=sys.stderr)
+        return 1
 
-    load_dotenv(Path(__file__).resolve().parent / ".env")
+    load_dotenv(ROOT_DIR / ".env")
 
     try:
         conn = mysql.connector.connect(

@@ -96,6 +96,7 @@ CREATE PROCEDURE sp_verify(
 BEGIN
   DECLARE v_done INT DEFAULT 0;
   DECLARE v_ledger_id BIGINT;
+  DECLARE v_row_db_name VARCHAR(64);
   DECLARE v_table_name VARCHAR(64);
   DECLARE v_entity_pk VARCHAR(128);
   DECLARE v_branch_id VARCHAR(64);
@@ -116,6 +117,7 @@ BEGIN
   DECLARE cur_ledger CURSOR FOR
     SELECT
       ledger_id,
+      db_name,
       table_name,
       entity_pk,
       branch_id,
@@ -136,6 +138,7 @@ BEGIN
   read_loop: LOOP
     FETCH cur_ledger INTO
       v_ledger_id,
+      v_row_db_name,
       v_table_name,
       v_entity_pk,
       v_branch_id,
@@ -163,7 +166,7 @@ BEGIN
       CONCAT_WS(
         '|',
         v_expected_prev,
-        p_db_name,
+        v_row_db_name,
         v_table_name,
         v_entity_pk,
         v_branch_id,

@@ -8,6 +8,7 @@ USE temporal;
 
 DROP PROCEDURE IF EXISTS _sp_state;
 DROP PROCEDURE IF EXISTS _sp_3way_diff;
+DROP PROCEDURE IF EXISTS _sp_sync_live_row;
 DROP PROCEDURE IF EXISTS sp_diff;
 DROP PROCEDURE IF EXISTS sp_merge;
 DROP PROCEDURE IF EXISTS sp_conflicts;
@@ -350,6 +351,148 @@ BEGIN
 END //
 
 -- ----------------------------------------------------------------------------
+-- Internal Helper: _sp_sync_live_row
+-- Applies a merged/resolved change onto the live target table on main while
+-- suppressing audit triggers (since sp_merge/sp_resolve writes to ledger).
+-- ----------------------------------------------------------------------------
+CREATE PROCEDURE _sp_sync_live_row(
+  IN p_db_name    VARCHAR(64),
+  IN p_table_name VARCHAR(64),
+  IN p_entity_pk  VARCHAR(128),
+  IN p_op_type    ENUM('INSERT', 'UPDATE', 'DELETE'),
+  IN p_row_data   JSON
+)
+BEGIN
+  DECLARE v_pk_col VARCHAR(64) DEFAULT NULL;
+  DECLARE v_pk_type VARCHAR(128) DEFAULT NULL;
+  DECLARE v_safe_db VARCHAR(128);
+  DECLARE v_safe_tbl VARCHAR(128);
+  DECLARE v_safe_pk VARCHAR(128);
+  DECLARE v_col_list LONGTEXT DEFAULT NULL;
+  DECLARE v_sel_list LONGTEXT DEFAULT NULL;
+  DECLARE v_jt_cols LONGTEXT DEFAULT NULL;
+  DECLARE v_upd_list LONGTEXT DEFAULT NULL;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    SET @_te_suppress_trigger = NULL,
+        @_te_sync_sql = NULL,
+        @_te_sync_json = NULL,
+        @_te_sync_pk = NULL;
+    RESIGNAL;
+  END;
+
+  SET SESSION group_concat_max_len = 1000000;
+
+  SELECT MAX(pk_column)
+    INTO v_pk_col
+    FROM tables_reg
+   WHERE db_name = p_db_name
+     AND table_name = p_table_name;
+
+  IF v_pk_col IS NULL THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'Target table is not registered in temporal';
+  END IF;
+
+  SET v_safe_db  = CONCAT('`', REPLACE(p_db_name, '`', '``'), '`');
+  SET v_safe_tbl = CONCAT('`', REPLACE(p_table_name, '`', '``'), '`');
+  SET v_safe_pk  = CONCAT('`', REPLACE(v_pk_col, '`', '``'), '`');
+
+  SET @_te_suppress_trigger = 1;
+
+  IF p_op_type = 'DELETE' THEN
+    SELECT COLUMN_TYPE
+      INTO v_pk_type
+      FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = p_db_name
+       AND TABLE_NAME = p_table_name
+       AND COLUMN_NAME = v_pk_col;
+
+    IF v_pk_type IS NULL THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Primary key column not found in target table';
+    END IF;
+
+    SET @_te_sync_pk = p_entity_pk;
+    SET @_te_sync_sql = CONCAT(
+      'DELETE FROM ', v_safe_db, '.', v_safe_tbl,
+      ' WHERE ', v_safe_pk, ' = (',
+      'SELECT jt.pk FROM JSON_TABLE(JSON_OBJECT(''pk'', @_te_sync_pk), ''$'' COLUMNS (pk ', v_pk_type, ' PATH ''$.pk'')) jt',
+      ')'
+    );
+    PREPARE stmt_sync_del FROM @_te_sync_sql;
+    SET @_te_sync_sql = NULL;
+    EXECUTE stmt_sync_del;
+    DEALLOCATE PREPARE stmt_sync_del;
+    SET @_te_sync_pk = NULL;
+  ELSE
+    IF p_row_data IS NULL THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Row snapshot JSON is required to sync live table';
+    END IF;
+
+    SELECT
+      GROUP_CONCAT(
+        CONCAT('`', REPLACE(COLUMN_NAME, '`', '``'), '`')
+        ORDER BY ORDINAL_POSITION ASC
+        SEPARATOR ', '
+      ),
+      GROUP_CONCAT(
+        CONCAT('jt.`', REPLACE(COLUMN_NAME, '`', '``'), '`')
+        ORDER BY ORDINAL_POSITION ASC
+        SEPARATOR ', '
+      ),
+      GROUP_CONCAT(
+        CONCAT(
+          '`', REPLACE(COLUMN_NAME, '`', '``'), '` ',
+          COLUMN_TYPE,
+          ' PATH ''$."', REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\'), '"', '\\"'), '"'' NULL ON EMPTY NULL ON ERROR'
+        )
+        ORDER BY ORDINAL_POSITION ASC
+        SEPARATOR ', '
+      ),
+      GROUP_CONCAT(
+        IF(
+          COLUMN_NAME = v_pk_col,
+          NULL,
+          CONCAT('`', REPLACE(COLUMN_NAME, '`', '``'), '` = jt.`', REPLACE(COLUMN_NAME, '`', '``'), '`')
+        )
+        ORDER BY ORDINAL_POSITION ASC
+        SEPARATOR ', '
+      )
+      INTO v_col_list, v_sel_list, v_jt_cols, v_upd_list
+      FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = p_db_name
+       AND TABLE_NAME = p_table_name
+       AND UPPER(COALESCE(EXTRA, '')) NOT LIKE '%GENERATED%';
+
+    IF v_col_list IS NULL OR v_col_list = '' THEN
+      SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Target table has no writable columns in INFORMATION_SCHEMA';
+    END IF;
+
+    IF v_upd_list IS NULL OR v_upd_list = '' THEN
+      SET v_upd_list = CONCAT(v_safe_pk, ' = jt.', v_safe_pk);
+    END IF;
+
+    SET @_te_sync_json = p_row_data;
+    SET @_te_sync_sql = CONCAT(
+      'INSERT INTO ', v_safe_db, '.', v_safe_tbl, ' (', v_col_list, ') ',
+      'SELECT ', v_sel_list, ' FROM JSON_TABLE(@_te_sync_json, ''$'' COLUMNS (', v_jt_cols, ')) jt ',
+      'ON DUPLICATE KEY UPDATE ', v_upd_list
+    );
+    PREPARE stmt_sync_up FROM @_te_sync_sql;
+    SET @_te_sync_sql = NULL;
+    EXECUTE stmt_sync_up;
+    DEALLOCATE PREPARE stmt_sync_up;
+    SET @_te_sync_json = NULL;
+  END IF;
+
+  SET @_te_suppress_trigger = NULL;
+END //
+
+-- ----------------------------------------------------------------------------
 -- 1. sp_diff: side-by-side 3-way diff between source and target
 -- ----------------------------------------------------------------------------
 CREATE PROCEDURE sp_diff(
@@ -415,6 +558,9 @@ BEGIN
   DECLARE v_pending_other INT DEFAULT 0;
   DECLARE v_other_pending INT DEFAULT 0;
   DECLARE v_cur_table VARCHAR(64);
+  DECLARE v_sync_pk VARCHAR(128);
+  DECLARE v_sync_op ENUM('INSERT', 'UPDATE', 'DELETE');
+  DECLARE v_sync_row JSON;
   DECLARE v_other_lca VARCHAR(64);
   DECLARE v_other_base_ts DATETIME(6);
   DECLARE v_done_tables INT DEFAULT 0;
@@ -426,6 +572,30 @@ BEGIN
      WHERE db_name = v_db_name
        AND (v_table_name = '' OR table_name = v_table_name)
      ORDER BY table_name ASC;
+
+  DECLARE cur_merge_sync CURSOR FOR
+    SELECT
+      q.table_name,
+      q.entity_pk,
+      q.op_type,
+      q.row_data
+    FROM tmp_merge_queue q
+    LEFT JOIN (
+      SELECT
+        TABLE_NAME,
+        COUNT(DISTINCT REFERENCED_TABLE_NAME) AS fk_deps
+      FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+      WHERE TABLE_SCHEMA = v_db_name
+        AND REFERENCED_TABLE_SCHEMA = v_db_name
+        AND REFERENCED_TABLE_NAME IS NOT NULL
+        AND REFERENCED_TABLE_NAME <> TABLE_NAME
+      GROUP BY TABLE_NAME
+    ) fk ON fk.TABLE_NAME = q.table_name
+    ORDER BY
+      IF(q.op_type = 'DELETE', 1, 0) ASC,
+      IF(q.op_type = 'DELETE', -COALESCE(fk.fk_deps, 0), COALESCE(fk.fk_deps, 0)) ASC,
+      q.table_name ASC,
+      q.entity_pk ASC;
 
   DECLARE cur_other_tables CURSOR FOR
     SELECT table_name
@@ -707,6 +877,19 @@ BEGIN
 
       SET v_rows_merged = ROW_COUNT();
 
+      IF v_target_branch = 'main' AND v_rows_merged > 0 THEN
+        SET v_done_tables = 0;
+        OPEN cur_merge_sync;
+        sync_loop: LOOP
+          FETCH cur_merge_sync INTO v_cur_table, v_sync_pk, v_sync_op, v_sync_row;
+          IF v_done_tables = 1 THEN
+            LEAVE sync_loop;
+          END IF;
+          CALL _sp_sync_live_row(v_db_name, v_cur_table, v_sync_pk, v_sync_op, v_sync_row);
+        END LOOP;
+        CLOSE cur_merge_sync;
+      END IF;
+
       DROP TEMPORARY TABLE IF EXISTS tmp_merge_queue;
       DROP TEMPORARY TABLE IF EXISTS tmp_conflict_queue;
 
@@ -841,6 +1024,7 @@ BEGIN
   DECLARE v_target_snapshot JSON DEFAULT NULL;
   DECLARE v_status VARCHAR(16) DEFAULT NULL;
   DECLARE v_actor VARCHAR(120);
+  DECLARE v_now DATETIME(6);
 
   DECLARE EXIT HANDLER FOR SQLEXCEPTION
   BEGIN
@@ -889,6 +1073,8 @@ BEGIN
       SET MESSAGE_TEXT = 'p_manual_snapshot is required when resolution_choice is MANUAL';
   END IF;
 
+  SET v_now = CURRENT_TIMESTAMP(6);
+
   IF p_resolution_choice = 'MANUAL' THEN
     INSERT INTO ledger (
       db_name,
@@ -897,7 +1083,8 @@ BEGIN
       branch_id,
       row_data,
       op_type,
-      acted_by
+      acted_by,
+      valid_from
     ) VALUES (
       v_db_name,
       v_table_name,
@@ -905,14 +1092,25 @@ BEGIN
       v_target_branch,
       p_manual_snapshot,
       IF(v_target_snapshot IS NULL, 'INSERT', 'UPDATE'),
-      v_actor
+      v_actor,
+      v_now
     );
+
+    IF v_target_branch = 'main' THEN
+      CALL _sp_sync_live_row(
+        v_db_name,
+        v_table_name,
+        v_entity_pk,
+        IF(v_target_snapshot IS NULL, 'INSERT', 'UPDATE'),
+        p_manual_snapshot
+      );
+    END IF;
   END IF;
 
   UPDATE conflicts
      SET status = 'RESOLVED',
          resolution_choice = p_resolution_choice,
-         resolved_at = CURRENT_TIMESTAMP(6)
+         resolved_at = v_now
    WHERE conflict_id = p_conflict_id;
 
   COMMIT;

@@ -790,6 +790,10 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 return float(raw_val)
             except ValueError:
                 return raw_val
+        if dtype in ("datetime", "timestamp"):
+            cleaned = raw_val.strip()
+            if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?$", cleaned):
+                return cleaned.replace("T", " ", 1)
         return raw_val
 
     def _prepare_write_payload(
@@ -847,7 +851,27 @@ class TemporalHandler(BaseHTTPRequestHandler):
                     )
                     return
 
+                cur.execute(
+                    "SELECT status FROM temporal.branches WHERE db_name = %s AND branch_id = %s",
+                    (db_name, branch_id),
+                )
+                br_row = cur.fetchone()
+                if not br_row:
+                    raise LookupError(f"Branch '{branch_id}' does not exist for '{db_name}'")
+                if br_row[0] != "ACTIVE":
+                    raise ValueError(f"Cannot write to non-ACTIVE branch '{branch_id}' (status={br_row[0]})")
+
                 snapshot = dict(zip(cleaned_cols, cleaned_vals))
+                for col_name, col_meta in meta_by_name.items():
+                    if col_name in snapshot or col_name == pk_col or col_meta.get("default_generated"):
+                        continue
+                    if col_meta.get("default") is not None:
+                        snapshot[col_name] = self._coerce_value(col_meta, col_meta["default"])
+                    elif col_meta.get("nullable"):
+                        snapshot[col_name] = None
+                    else:
+                        raise ValueError(f"Column '{col_name}' is required (NOT NULL with no default)")
+
                 pk_meta = meta_by_name[pk_col]
                 if pk_col in snapshot and snapshot[pk_col] is not None and str(snapshot[pk_col]).strip() != "":
                     entity_pk = str(snapshot[pk_col]).strip()
@@ -1232,8 +1256,12 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
     def _handle_get_conflicts(self, qs: dict[str, str]) -> None:
         db_name = qs.get("db", "").strip()
+        table_name = qs.get("table", "").strip() or None
+        status = qs.get("status", "").strip().upper() or None
         if not db_name:
             raise ValueError("Query parameter 'db' is required")
+        if status is not None and status not in {"OPEN", "RESOLVED"}:
+            raise ValueError("Query parameter 'status' must be OPEN or RESOLVED")
 
         with db_mod.connection_scope() as (_conn, cur):
             procs = db_mod.get_installed_procedure_specs(cur)
@@ -1241,22 +1269,30 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 call_args = _bind_proc_args(
                     "sp_conflicts",
                     procs["sp_conflicts"],
-                    {"p_db_name": db_name, "p_table_name": None, "p_status": None},
-                    (db_name, None, None),
+                    {"p_db_name": db_name, "p_table_name": table_name, "p_status": status},
+                    (db_name, table_name, status),
                 )
                 sets = db_mod.call_proc_dicts(cur, "temporal.sp_conflicts", call_args)
                 conflicts = sets[0] if sets else []
             else:
+                clauses = ["db_name = %s"]
+                params: list[Any] = [db_name]
+                if table_name is not None:
+                    clauses.append("table_name = %s")
+                    params.append(table_name)
+                if status is not None:
+                    clauses.append("status = %s")
+                    params.append(status)
                 cur.execute(
-                    """
+                    f"""
                     SELECT conflict_id, db_name, table_name, source_branch, target_branch,
                            entity_pk, base_snapshot, source_snapshot, target_snapshot,
                            status, resolution_choice, detected_at, resolved_at
                       FROM temporal.conflicts
-                     WHERE db_name = %s
+                     WHERE {' AND '.join(clauses)}
                      ORDER BY detected_at DESC, conflict_id DESC
                     """,
-                    (db_name,),
+                    tuple(params),
                 )
                 cols = list(cur.column_names)
                 conflicts = [db_mod.serialize_row(cols, r) for r in cur.fetchall()]

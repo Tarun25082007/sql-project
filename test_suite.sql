@@ -57,19 +57,22 @@ CREATE TRIGGER qa_temporal_db.trg_ai_qa_records
 AFTER INSERT ON qa_temporal_db.qa_records
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('qa_temporal_db', 'qa_records', CAST(NEW.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', NEW.record_id, 'title', NEW.title, 'qty', NEW.qty), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'qa_temporal_db', 'qa_records', CAST(NEW.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', NEW.record_id, 'title', NEW.title, 'qty', NEW.qty), 'INSERT', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER qa_temporal_db.trg_au_qa_records
 AFTER UPDATE ON qa_temporal_db.qa_records
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('qa_temporal_db', 'qa_records', CAST(NEW.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', NEW.record_id, 'title', NEW.title, 'qty', NEW.qty), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'qa_temporal_db', 'qa_records', CAST(NEW.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', NEW.record_id, 'title', NEW.title, 'qty', NEW.qty), 'UPDATE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 CREATE TRIGGER qa_temporal_db.trg_ad_qa_records
 AFTER DELETE ON qa_temporal_db.qa_records
 FOR EACH ROW
 INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash)
-VALUES ('qa_temporal_db', 'qa_records', CAST(OLD.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', OLD.record_id, 'title', OLD.title, 'qty', OLD.qty), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', '') //
+SELECT 'qa_temporal_db', 'qa_records', CAST(OLD.record_id AS CHAR), COALESCE(NULLIF(@branch, ''), 'main'), JSON_OBJECT('record_id', OLD.record_id, 'title', OLD.title, 'qty', OLD.qty), 'DELETE', COALESCE(NULLIF(@actor, ''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '', ''
+FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0 //
 
 DROP PROCEDURE IF EXISTS qa_temporal_db.sp_run_qa_suite //
 
@@ -491,6 +494,100 @@ BEGIN
       IF(v_branch_status = 'MERGED', 'PASS', 'FAIL'),
       CONCAT('merged_status=', v_branch_status)
     );
+
+    -- Verify MANUAL resolution to main synced the live table row
+    SELECT qty
+      INTO v_count
+      FROM qa_temporal_db.qa_records
+     WHERE record_id = v_rec_id;
+
+    INSERT INTO qa_results (test_name, status, detail)
+    VALUES (
+      'sp_resolve (MANUAL) into main syncs live table',
+      IF(v_count = 82, 'PASS', 'FAIL'),
+      CONCAT('live_qty=', COALESCE(v_count, -1))
+    );
+
+    -- Verify clean branch merge (INSERT/UPDATE/DELETE) syncs live table on main
+    CALL temporal.sp_branch('qa_temporal_db', CONCAT('qa_sync_', v_rec_id), 'main', 'qa_tester');
+    DO SLEEP(0.04);
+    CALL temporal.sp_branch_insert(
+      'qa_temporal_db',
+      'qa_records',
+      CONCAT('qa_sync_', v_rec_id),
+      'title, qty',
+      '''Merged Live Insert'', 333',
+      'qa_tester'
+    );
+    CALL temporal.sp_branch_delete(
+      'qa_temporal_db',
+      'qa_records',
+      CONCAT('qa_sync_', v_rec_id),
+      v_rec_pk,
+      'qa_tester'
+    );
+    CALL temporal.sp_merge('qa_temporal_db', 'qa_records', CONCAT('qa_sync_', v_rec_id), 'main', 'qa_merger');
+
+    SELECT COUNT(*)
+      INTO v_count
+      FROM qa_temporal_db.qa_records
+     WHERE title = 'Merged Live Insert' AND qty = 333;
+
+    SELECT COUNT(*)
+      INTO v_blocked
+      FROM qa_temporal_db.qa_records
+     WHERE record_id = v_rec_id;
+
+    INSERT INTO qa_results (test_name, status, detail)
+    VALUES (
+      'sp_merge into main syncs INSERT & DELETE to live table',
+      IF(v_count = 1 AND v_blocked = 0, 'PASS', 'FAIL'),
+      CONCAT('inserted=', v_count, ', deleted_present=', v_blocked)
+    );
+
+    -- Verify >54-char table name works with sp_branch_insert (GET_LOCK <= 64 chars)
+    SET v_blocked = 0;
+    BEGIN
+      DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
+      CALL temporal.sp_branch_insert(
+        'qa_temporal_db',
+        'qa_very_long_table_name_for_mysql_identifier_boundary_check_64',
+        v_branch_b,
+        'note',
+        '''closed_check''',
+        'qa_tester'
+      );
+    END;
+    -- v_branch_b is CLOSED so sp_branch_insert rejects non-ACTIVE (blocked=1); now test on an ACTIVE branch
+    CALL temporal.sp_branch('qa_temporal_db', CONCAT('qa_long_', v_rec_id), 'main', 'qa_tester');
+    CALL temporal.sp_branch_insert(
+      'qa_temporal_db',
+      'qa_very_long_table_name_for_mysql_identifier_boundary_check_64',
+      CONCAT('qa_long_', v_rec_id),
+      'note',
+      '''long_ok''',
+      'qa_tester'
+    );
+    CALL temporal.sp_branch_close('qa_temporal_db', CONCAT('qa_long_', v_rec_id));
+    INSERT INTO qa_results (test_name, status, detail)
+    VALUES (
+      'sp_branch_insert handles >54-char table lock & rejects CLOSED',
+      IF(v_blocked = 1, 'PASS', 'FAIL'),
+      CONCAT('closed_blocked=', v_blocked)
+    );
+
+    -- Verify sp_branch_write rejects main directly
+    SET v_blocked = 0;
+    BEGIN
+      DECLARE CONTINUE HANDLER FOR SQLSTATE '45000' SET v_blocked = 1;
+      CALL temporal.sp_branch_write('qa_temporal_db', 'qa_records', 'main', '1', 'DELETE', NULL, 'qa_tester');
+    END;
+    INSERT INTO qa_results (test_name, status, detail)
+    VALUES (
+      'sp_branch_write rejects direct writes to main',
+      IF(v_blocked = 1, 'PASS', 'FAIL'),
+      CONCAT('blocked=', v_blocked)
+    );
   ELSE
     INSERT INTO qa_results (test_name, status, detail)
     VALUES (
@@ -522,6 +619,7 @@ CALL qa_temporal_db.sp_run_qa_suite();
 CALL temporal.sp_verify('rx_audit_db');
 CALL temporal.sp_verify('demo_inventory_db');
 CALL temporal.sp_verify('qa_temporal_db');
+CALL temporal.sp_verify('QA_TEMPORAL_DB');
 
 -- Showcase sp_as_of on seeded rx_audit_db & demo_inventory_db
 CALL temporal.sp_as_of('rx_audit_db', 'prescriptions', 'main', NULL);

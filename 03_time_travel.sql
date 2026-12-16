@@ -150,7 +150,8 @@ BEGIN
            ' AFTER INSERT ON ', v_safe_db, '.', v_safe_tbl,
            ' FOR EACH ROW ',
            'INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash) ',
-           'VALUES (', v_db_lit, ', ', v_tbl_lit, ', CAST(NEW.', v_safe_pk, ' AS CHAR), COALESCE(NULLIF(@branch, ''''), ''main''), JSON_OBJECT(', v_new_json_args, '), ''INSERT'', COALESCE(NULLIF(@actor, ''''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '''', '''')'
+           'SELECT ', v_db_lit, ', ', v_tbl_lit, ', CAST(NEW.', v_safe_pk, ' AS CHAR), COALESCE(NULLIF(@branch, ''''), ''main''), JSON_OBJECT(', v_new_json_args, '), ''INSERT'', COALESCE(NULLIF(@actor, ''''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '''', '''' ',
+           'FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0'
          ) AS sql_statement
   UNION ALL
   SELECT 3 AS step_order,
@@ -162,7 +163,8 @@ BEGIN
            ' AFTER UPDATE ON ', v_safe_db, '.', v_safe_tbl,
            ' FOR EACH ROW ',
            'INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash) ',
-           'VALUES (', v_db_lit, ', ', v_tbl_lit, ', CAST(NEW.', v_safe_pk, ' AS CHAR), COALESCE(NULLIF(@branch, ''''), ''main''), JSON_OBJECT(', v_new_json_args, '), ''UPDATE'', COALESCE(NULLIF(@actor, ''''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '''', '''')'
+           'SELECT ', v_db_lit, ', ', v_tbl_lit, ', CAST(NEW.', v_safe_pk, ' AS CHAR), COALESCE(NULLIF(@branch, ''''), ''main''), JSON_OBJECT(', v_new_json_args, '), ''UPDATE'', COALESCE(NULLIF(@actor, ''''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '''', '''' ',
+           'FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0'
          ) AS sql_statement
   UNION ALL
   SELECT 5 AS step_order,
@@ -174,7 +176,8 @@ BEGIN
            ' AFTER DELETE ON ', v_safe_db, '.', v_safe_tbl,
            ' FOR EACH ROW ',
            'INSERT INTO temporal.ledger (db_name, table_name, entity_pk, branch_id, row_data, op_type, acted_by, valid_from, prev_row_hash, row_hash) ',
-           'VALUES (', v_db_lit, ', ', v_tbl_lit, ', CAST(OLD.', v_safe_pk, ' AS CHAR), COALESCE(NULLIF(@branch, ''''), ''main''), JSON_OBJECT(', v_old_json_args, '), ''DELETE'', COALESCE(NULLIF(@actor, ''''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '''', '''')'
+           'SELECT ', v_db_lit, ', ', v_tbl_lit, ', CAST(OLD.', v_safe_pk, ' AS CHAR), COALESCE(NULLIF(@branch, ''''), ''main''), JSON_OBJECT(', v_old_json_args, '), ''DELETE'', COALESCE(NULLIF(@actor, ''''), CURRENT_USER()), CURRENT_TIMESTAMP(6), '''', '''' ',
+           'FROM DUAL WHERE COALESCE(@_te_suppress_trigger, 0) = 0'
          ) AS sql_statement
   ORDER BY step_order ASC;
 END //

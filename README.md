@@ -97,7 +97,7 @@ python attach_table.py <db_name> <table_name>
 4. **Audit Verifier:** Inspect the append-only `ledger` and run row-by-row SHA-256 chain verification (`sp_verify`).
 
 ## 9. Verification & Tests
-* **API Integration & Security Suite (10 tests, `test_01`–`test_10`):**
+* **API Integration & Security Suite (11 tests, `test_01`–`test_11`):**
   ```bash
   python backend/test_api.py
   ```
@@ -106,7 +106,3 @@ python attach_table.py <db_name> <table_name>
   python verify_engine.py
   ```
   > Note: `verify_engine.py` rebuilds `temporal`, `rx_audit_db`, and `demo_inventory_db` from scripts `01`–`03`. Re-run `python backend/setup_db.py --fresh --with-qa` (or `--clean-start`) afterward to restore scripts `04`–`06` and seeded data.
-
-* **Follow-up Checklist (Tarun-owned CLI/verification scripts — not modified here per §5):**
-  * `attach_table.py`: reject empty CLI arguments (`db_name`/`table_name`) and reuse `backend/db.py:load_dotenv`.
-  * `verify_engine.py`: verify `01`–`03` SQL files exist before `DROP DATABASE IF EXISTS temporal`, and reuse `backend/db.py` (`load_dotenv`, `execute_sql_script`).
