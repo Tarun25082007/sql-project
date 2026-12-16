@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
@@ -188,6 +189,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if status == HTTPStatus.REQUEST_ENTITY_TOO_LARGE:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self._send_security_headers(is_html=False)
         self.end_headers()
         if not head_only:
@@ -211,15 +215,60 @@ class TemporalHandler(BaseHTTPRequestHandler):
                 {"error": "Database connection pool exhausted. Please retry shortly."},
             )
         elif isinstance(exc, mysql_errors.DatabaseError):
-            status = HTTPStatus.UNPROCESSABLE_ENTITY if exc.sqlstate == "45000" else HTTPStatus.BAD_REQUEST
-            self._send_json(status, {"error": exc.msg or str(exc), "sqlstate": exc.sqlstate})
+            sqlstate = str(exc.sqlstate or "")
+            if sqlstate == "45000":
+                self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, {"error": exc.msg or str(exc), "sqlstate": sqlstate})
+            elif _is_debug() or sqlstate.startswith(("22", "23")):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.msg or str(exc), "sqlstate": sqlstate})
+            else:
+                sys.stderr.write(f"[API] DatabaseError ({sqlstate}): {exc.msg or exc}\n")
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Database operation failed", "sqlstate": sqlstate})
         else:
             traceback.print_exc(file=sys.stderr)
             msg = str(exc) if _is_debug() else "Internal server error"
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": msg})
 
-    def _validate_mutation_request(self) -> None:
-        """Enforce same-origin Origin header and application/json Content-Type on mutations."""
+    def _allowed_hostnames(self) -> set[str] | None:
+        raw_extra = os.environ.get("API_ALLOWED_HOSTS", "").strip()
+        extra = {h.strip().lower() for h in raw_extra.split(",") if h.strip()} if raw_extra else set()
+        server_addr = getattr(self.server, "server_address", ("127.0.0.1", 0))
+        bind_host = str(server_addr[0] or "127.0.0.1").lower()
+        if bind_host in LOOPBACK_HOSTS:
+            return set(LOOPBACK_HOSTS) | extra
+        if extra:
+            return set(LOOPBACK_HOSTS) | {bind_host} | extra
+        return None
+
+    def _validate_host_header(self) -> tuple[str, str, int | None]:
+        req_host = (self.headers.get("Host") or "").strip().lower()
+        if not req_host:
+            return "", "", None
+        if any(ch.isspace() for ch in req_host) or any(ch in req_host for ch in ("@", "/", "?")):
+            raise PermissionError("Invalid Host header")
+        parsed_req = urlparse(f"http://{req_host}")
+        req_hostname = (parsed_req.hostname or "").lower()
+        if not req_hostname:
+            raise PermissionError("Invalid Host header")
+        allowed = self._allowed_hostnames()
+        if allowed is not None and req_hostname not in allowed:
+            raise PermissionError("Disallowed Host header")
+        return req_host, req_hostname, parsed_req.port
+
+    def _validate_api_auth(self, path: str) -> None:
+        if not path.startswith("/api/"):
+            return
+        token = os.environ.get("API_TOKEN", "").strip()
+        if not token:
+            return
+        auth = (self.headers.get("Authorization") or "").strip()
+        if not auth.startswith("Bearer ") or not hmac.compare_digest(auth[7:].strip(), token):
+            raise PermissionError("Invalid or missing API bearer token")
+
+    def _validate_mutation_request(self, path: str) -> None:
+        """Enforce Host allowlist, same-origin Origin header, auth token, and JSON Content-Type."""
+        req_host, req_hostname, req_port = self._validate_host_header()
+        self._validate_api_auth(path)
+
         origin = (self.headers.get("Origin") or "").strip()
         if origin:
             parsed_origin = urlparse(origin)
@@ -229,28 +278,20 @@ class TemporalHandler(BaseHTTPRequestHandler):
             origin_port = parsed_origin.port
             if origin_scheme not in ("http", "https") or not origin_netloc:
                 raise PermissionError("Invalid Origin header")
+            if not req_host:
+                raise PermissionError("Host header required when Origin is present")
 
-            req_host = (self.headers.get("Host") or "").strip().lower()
-            if req_host:
-                if any(ch.isspace() for ch in req_host) or any(ch in req_host for ch in ("@", "/", "?")):
-                    raise PermissionError("Invalid Host header")
-                parsed_req = urlparse(f"http://{req_host}")
-                req_hostname = (parsed_req.hostname or "").lower()
-                if not req_hostname:
-                    raise PermissionError("Invalid Host header")
-                eff_origin_port = origin_port if origin_port is not None else _default_port(origin_scheme)
-                eff_req_port = parsed_req.port if parsed_req.port is not None else _default_port("http")
-                same_netloc = origin_netloc == req_host or (
-                    origin_host == req_hostname and eff_origin_port == eff_req_port
-                )
-                same_loopback = (
-                    origin_host in LOOPBACK_HOSTS
-                    and req_hostname in LOOPBACK_HOSTS
-                    and eff_origin_port == eff_req_port
-                )
-                if not (same_netloc or same_loopback):
-                    raise PermissionError("Cross-origin mutation request rejected")
-            elif origin_host not in LOOPBACK_HOSTS:
+            eff_origin_port = origin_port if origin_port is not None else _default_port(origin_scheme)
+            eff_req_port = req_port if req_port is not None else _default_port("http")
+            same_netloc = origin_netloc == req_host or (
+                origin_host == req_hostname and eff_origin_port == eff_req_port
+            )
+            same_loopback = (
+                origin_host in LOOPBACK_HOSTS
+                and req_hostname in LOOPBACK_HOSTS
+                and eff_origin_port == eff_req_port
+            )
+            if not (same_netloc or same_loopback):
                 raise PermissionError("Cross-origin mutation request rejected")
 
         ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
@@ -268,6 +309,13 @@ class TemporalHandler(BaseHTTPRequestHandler):
         if length < 0:
             raise ValueError("Invalid Content-Length header")
         if length > MAX_REQUEST_BODY_BYTES:
+            if length <= MAX_REQUEST_BODY_BYTES * 2:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
             raise PayloadTooLargeError(f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes limit")
         if length == 0:
             return {}
@@ -321,7 +369,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:
         try:
+            self._validate_host_header()
             path = urlparse(self.path).path
+            self._validate_api_auth(path)
             if not path.startswith("/api/"):
                 self._serve_static(path, head_only=True)
                 return
@@ -338,8 +388,10 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         try:
+            self._validate_host_header()
             parsed = urlparse(self.path)
             path = parsed.path
+            self._validate_api_auth(path)
             qs = {k: v[0] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
 
             if not path.startswith("/api/"):
@@ -384,9 +436,9 @@ class TemporalHandler(BaseHTTPRequestHandler):
 
     def _dispatch_mutation(self, method: str) -> None:
         try:
-            self._validate_mutation_request()
             parsed = urlparse(self.path)
             path = parsed.path
+            self._validate_mutation_request(path)
             body = self._read_json_body()
             if path == "/api/databases" and method == "POST":
                 self._handle_create_database(body)

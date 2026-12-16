@@ -447,7 +447,7 @@ BEGIN
         CONCAT(
           '`', REPLACE(COLUMN_NAME, '`', '``'), '` ',
           COLUMN_TYPE,
-          ' PATH ''$."', REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\'), '"', '\\"'), '"'' NULL ON EMPTY NULL ON ERROR'
+          ' PATH ''$."', REPLACE(REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\\\\\'), '"', '\\\\"'), '\'', '\'\''), '"'' NULL ON EMPTY NULL ON ERROR'
         )
         ORDER BY ORDINAL_POSITION ASC
         SEPARATOR ', '

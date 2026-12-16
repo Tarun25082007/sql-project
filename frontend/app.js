@@ -41,6 +41,7 @@
     editorTruncationNotice: document.getElementById("editor-truncation-notice"),
     ttForm: document.getElementById("timetravel-form"),
     ttTimestamp: document.getElementById("tt-timestamp"),
+    btnTtRun: document.getElementById("btn-tt-run"),
     btnTtNow: document.getElementById("btn-tt-now"),
     ttChips: document.getElementById("tt-chips"),
     ttTable: document.getElementById("tt-table"),
@@ -124,6 +125,12 @@
     }
     activeViewController = new AbortController();
     return { epoch: requestEpoch, signal: activeViewController.signal };
+  }
+
+  function setBusyRegion(el, busy) {
+    if (!el) return;
+    if (busy) el.setAttribute("aria-busy", "true");
+    else el.removeAttribute("aria-busy");
   }
 
   async function withBusy(buttonEl, asyncFn) {
@@ -490,118 +497,125 @@
 
   async function loadEditorRows(signal = undefined, epoch = requestEpoch) {
     if (!state.dbName || !state.tableName) return;
-    const [schemaRes, rowsRes] = await Promise.all([
-      api(`/api/schema?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}`, { signal }),
-      api(
-        `/api/rows?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}`,
-        { signal }
-      ),
-    ]);
-    if (epoch !== requestEpoch) return;
+    const editorRegion = els.editorTable.closest(".table-wrapper");
+    setBusyRegion(editorRegion, true);
+    els.editorSourceLabel.textContent = `Loading ${state.dbName}.${state.tableName} (${state.branchId})...`;
+    try {
+      const [schemaRes, rowsRes] = await Promise.all([
+        api(`/api/schema?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}`, { signal }),
+        api(
+          `/api/rows?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}`,
+          { signal }
+        ),
+      ]);
+      if (epoch !== requestEpoch) return;
 
-    state.schema = schemaRes;
-    const pkCol = schemaRes.pk_column;
-    const cols = schemaRes.columns.map((c) => c.name);
-    const isLive = rowsRes.source === "live_table";
-    const { canWrite, isBranchActive, hasBranchWriteSp, branchStatus } = updateEditorWriteControls();
+      state.schema = schemaRes;
+      const pkCol = schemaRes.pk_column;
+      const cols = schemaRes.columns.map((c) => c.name);
+      const isLive = rowsRes.source === "live_table";
+      const { canWrite, isBranchActive, hasBranchWriteSp, branchStatus } = updateEditorWriteControls();
 
-    if (isLive) {
-      els.editorSourceLabel.textContent = `Viewing live MySQL table ${state.dbName}.${state.tableName} (branch: main)`;
-    } else if (!isBranchActive) {
-      els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (${branchStatus} — read-only) on ${state.dbName}.${state.tableName}`;
-    } else if (!hasBranchWriteSp) {
-      els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (read-only: sp_branch_write unavailable) on ${state.dbName}.${state.tableName}`;
-    } else {
-      els.editorSourceLabel.textContent = `Viewing isolated branch '${state.branchId}' on ${state.dbName}.${state.tableName} (changes stored in ledger)`;
-    }
-
-    if (rowsRes.truncated) {
-      els.editorTruncationNotice.textContent = `Showing first ${rowsRes.limit || 250} rows (additional rows exist in ${state.dbName}.${state.tableName}).`;
-      els.editorTruncationNotice.hidden = false;
-    } else {
-      els.editorTruncationNotice.hidden = true;
-      els.editorTruncationNotice.textContent = "";
-    }
-
-    const thead = els.editorTable.querySelector("thead");
-    const tbody = els.editorTable.querySelector("tbody");
-    thead.innerHTML = "";
-    tbody.innerHTML = "";
-
-    const headRow = document.createElement("tr");
-    for (const c of cols) {
-      const th = document.createElement("th");
-      th.scope = "col";
-      th.textContent = c === pkCol ? `${c} (PK)` : c;
-      headRow.appendChild(th);
-    }
-    const actTh = document.createElement("th");
-    actTh.scope = "col";
-    actTh.textContent = "Actions";
-    headRow.appendChild(actTh);
-    thead.appendChild(headRow);
-
-    const rows = rowsRes.rows || [];
-    if (!rows.length) {
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = cols.length + 1;
-      td.className = "muted";
-      td.textContent = "No active rows found for this table/branch.";
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-      return;
-    }
-
-    for (const row of rows) {
-      const record = row;
-      const pkVal = row[pkCol];
-      const tr = document.createElement("tr");
-
-      for (let idx = 0; idx < cols.length; idx += 1) {
-        const colName = cols[idx];
-        const cellTag = idx === 0 ? "th" : "td";
-        tr.appendChild(createCell(cellTag, escapeText(record[colName]), colName === pkCol ? "mono" : "", colName));
+      if (isLive) {
+        els.editorSourceLabel.textContent = `Viewing live MySQL table ${state.dbName}.${state.tableName} (branch: main)`;
+      } else if (!isBranchActive) {
+        els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (${branchStatus} — read-only) on ${state.dbName}.${state.tableName}`;
+      } else if (!hasBranchWriteSp) {
+        els.editorSourceLabel.textContent = `Viewing branch '${state.branchId}' (read-only: sp_branch_write unavailable) on ${state.dbName}.${state.tableName}`;
+      } else {
+        els.editorSourceLabel.textContent = `Viewing isolated branch '${state.branchId}' on ${state.dbName}.${state.tableName} (changes stored in ledger)`;
       }
 
-      const actionTd = document.createElement("td");
-      actionTd.dataset.label = "Actions";
-      const wrap = document.createElement("div");
-      wrap.className = "row-actions";
+      if (rowsRes.truncated) {
+        els.editorTruncationNotice.textContent = `Showing first ${rowsRes.limit || 250} rows (additional rows exist in ${state.dbName}.${state.tableName}).`;
+        els.editorTruncationNotice.hidden = false;
+      } else {
+        els.editorTruncationNotice.hidden = true;
+        els.editorTruncationNotice.textContent = "";
+      }
 
-      const timelineBtn = document.createElement("button");
-      timelineBtn.type = "button";
-      timelineBtn.className = "btn btn-secondary btn-sm";
-      timelineBtn.textContent = "History";
-      timelineBtn.setAttribute("aria-label", `View valid-time history for ${pkCol} ${pkVal}`);
-      timelineBtn.addEventListener("click", () => {
-        openTimelineModal(pkVal).catch((err) => {
-          if (!isAbortError(err)) announce(err.message, "error");
+      const thead = els.editorTable.querySelector("thead");
+      const tbody = els.editorTable.querySelector("tbody");
+      thead.innerHTML = "";
+      tbody.innerHTML = "";
+
+      const headRow = document.createElement("tr");
+      for (const c of cols) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = c === pkCol ? `${c} (PK)` : c;
+        headRow.appendChild(th);
+      }
+      const actTh = document.createElement("th");
+      actTh.scope = "col";
+      actTh.textContent = "Actions";
+      headRow.appendChild(actTh);
+      thead.appendChild(headRow);
+
+      const rows = rowsRes.rows || [];
+      if (!rows.length) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = cols.length + 1;
+        td.className = "muted";
+        td.textContent = "No active rows found for this table/branch.";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      for (const row of rows) {
+        const record = row;
+        const pkVal = row[pkCol];
+        const tr = document.createElement("tr");
+
+        for (let idx = 0; idx < cols.length; idx += 1) {
+          const colName = cols[idx];
+          const cellTag = idx === 0 ? "th" : "td";
+          tr.appendChild(createCell(cellTag, escapeText(record[colName]), colName === pkCol ? "mono" : "", colName));
+        }
+
+        const actionTd = document.createElement("td");
+        actionTd.dataset.label = "Actions";
+        const wrap = document.createElement("div");
+        wrap.className = "row-actions";
+
+        const timelineBtn = document.createElement("button");
+        timelineBtn.type = "button";
+        timelineBtn.className = "btn btn-secondary btn-sm";
+        timelineBtn.textContent = "History";
+        timelineBtn.setAttribute("aria-label", `View valid-time history for ${pkCol} ${pkVal}`);
+        timelineBtn.addEventListener("click", () => {
+          openTimelineModal(pkVal).catch((err) => {
+            if (!isAbortError(err)) announce(err.message, "error");
+          });
         });
-      });
-      wrap.appendChild(timelineBtn);
+        wrap.appendChild(timelineBtn);
 
-      if (canWrite) {
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "btn btn-secondary btn-sm";
-        editBtn.textContent = "Edit";
-        editBtn.setAttribute("aria-label", `Edit row ${pkCol} ${pkVal}`);
-        editBtn.addEventListener("click", () => openRowModal("edit", pkVal, record));
-        wrap.appendChild(editBtn);
+        if (canWrite) {
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "btn btn-secondary btn-sm";
+          editBtn.textContent = "Edit";
+          editBtn.setAttribute("aria-label", `Edit row ${pkCol} ${pkVal}`);
+          editBtn.addEventListener("click", () => openRowModal("edit", pkVal, record));
+          wrap.appendChild(editBtn);
 
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn btn-danger btn-sm";
-        delBtn.textContent = "Delete";
-        delBtn.setAttribute("aria-label", `Delete row ${pkCol} ${pkVal}`);
-        delBtn.addEventListener("click", () => openDeleteModal(pkVal));
-        wrap.appendChild(delBtn);
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn btn-danger btn-sm";
+          delBtn.textContent = "Delete";
+          delBtn.setAttribute("aria-label", `Delete row ${pkCol} ${pkVal}`);
+          delBtn.addEventListener("click", () => openDeleteModal(pkVal));
+          wrap.appendChild(delBtn);
+        }
+
+        actionTd.appendChild(wrap);
+        tr.appendChild(actionTd);
+        tbody.appendChild(tr);
       }
-
-      actionTd.appendChild(wrap);
-      tr.appendChild(actionTd);
-      tbody.appendChild(tr);
+    } finally {
+      setBusyRegion(editorRegion, false);
     }
   }
 
@@ -614,64 +628,70 @@
   async function runTimeTravel(tsValue, signal = undefined, epoch = requestEpoch) {
     if (!state.dbName || !state.tableName) return;
     clearBanner();
-    const tsParam = tsValue ? `&ts=${encodeURIComponent(tsValue)}` : "";
-    const data = await api(
-      `/api/time-travel?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}${tsParam}`,
-      { signal }
-    );
-    if (epoch !== requestEpoch) return;
+    const ttRegion = els.ttTable.closest(".table-wrapper");
+    setBusyRegion(ttRegion, true);
+    try {
+      const tsParam = tsValue ? `&ts=${encodeURIComponent(tsValue)}` : "";
+      const data = await api(
+        `/api/time-travel?db=${encodeURIComponent(state.dbName)}&table=${encodeURIComponent(state.tableName)}&branch=${encodeURIComponent(state.branchId)}${tsParam}`,
+        { signal }
+      );
+      if (epoch !== requestEpoch) return;
 
-    const thead = els.ttTable.querySelector("thead");
-    const tbody = els.ttTable.querySelector("tbody");
-    thead.innerHTML = "";
-    tbody.innerHTML = "";
+      const thead = els.ttTable.querySelector("thead");
+      const tbody = els.ttTable.querySelector("tbody");
+      thead.innerHTML = "";
+      tbody.innerHTML = "";
 
-    const rows = data.rows || [];
-    const tableCols = (data.columns || []).map((c) => c.name);
-    const metaCols = ["_branch", "_op", "_actor", "_valid_from"];
-    const cols = tableCols.length ? [...tableCols, ...metaCols] : (rows[0] ? Object.keys(rows[0]) : metaCols);
-    const pkCol = data.pk_column || tableCols[0] || "";
-    const hr = document.createElement("tr");
-    for (const c of cols) {
-      const th = document.createElement("th");
-      th.scope = "col";
-      th.textContent = c === pkCol ? `${c} (PK)` : c;
-      hr.appendChild(th);
-    }
-    thead.appendChild(hr);
-
-    if (!rows.length) {
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = cols.length;
-      td.className = "muted";
-      td.textContent = "No rows existed at this point in time.";
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-      return;
-    }
-
-    for (const r of rows) {
-      const tr = document.createElement("tr");
-      for (let idx = 0; idx < cols.length; idx += 1) {
-        const colName = cols[idx];
-        const tag = idx === 0 ? "th" : "td";
-        if (colName === "_op") {
-          const opTd = document.createElement("td");
-          opTd.dataset.label = "_op";
-          const badge = document.createElement("span");
-          badge.className = `op-badge op-${r._op}`;
-          badge.textContent = r._op || "";
-          opTd.appendChild(badge);
-          tr.appendChild(opTd);
-        } else {
-          const isMono = colName === pkCol || colName === "_branch" || colName === "_valid_from";
-          tr.appendChild(createCell(tag, escapeText(r[colName]), isMono ? "mono" : "", colName));
-        }
+      const rows = data.rows || [];
+      const tableCols = (data.columns || []).map((c) => c.name);
+      const metaCols = ["_branch", "_op", "_actor", "_valid_from"];
+      const cols = tableCols.length ? [...tableCols, ...metaCols] : (rows[0] ? Object.keys(rows[0]) : metaCols);
+      const pkCol = data.pk_column || tableCols[0] || "";
+      const hr = document.createElement("tr");
+      for (const c of cols) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = c === pkCol ? `${c} (PK)` : c;
+        hr.appendChild(th);
       }
-      tbody.appendChild(tr);
+      thead.appendChild(hr);
+
+      if (!rows.length) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = cols.length;
+        td.className = "muted";
+        td.textContent = "No rows existed at this point in time.";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      for (const r of rows) {
+        const tr = document.createElement("tr");
+        for (let idx = 0; idx < cols.length; idx += 1) {
+          const colName = cols[idx];
+          const tag = idx === 0 ? "th" : "td";
+          if (colName === "_op") {
+            const opTd = document.createElement("td");
+            opTd.dataset.label = "_op";
+            const badge = document.createElement("span");
+            badge.className = `op-badge op-${r._op}`;
+            badge.textContent = r._op || "";
+            opTd.appendChild(badge);
+            tr.appendChild(opTd);
+          } else {
+            const isMono = colName === pkCol || colName === "_branch" || colName === "_valid_from";
+            tr.appendChild(createCell(tag, escapeText(r[colName]), isMono ? "mono" : "", colName));
+          }
+        }
+        tbody.appendChild(tr);
+      }
+      announce(`Time-travel returned ${rows.length} rows.`);
+    } finally {
+      setBusyRegion(ttRegion, false);
     }
-    announce(`Time-travel returned ${rows.length} rows.`);
   }
 
   async function loadLedgerAndChips(signal = undefined, epoch = requestEpoch) {
@@ -794,7 +814,7 @@
       if (c.status === "OPEN") {
         const inspectBtn = document.createElement("button");
         inspectBtn.type = "button";
-        inspectBtn.className = "btn btn-primary btn-sm";
+        inspectBtn.className = "btn btn-secondary btn-sm";
         inspectBtn.textContent = "Inspect / Resolve";
         inspectBtn.addEventListener("click", () => openConflictModal(c));
         tdAct.appendChild(inspectBtn);
@@ -897,9 +917,11 @@
         } else if (["int", "bigint", "smallint", "tinyint", "mediumint"].includes(dtype)) {
           control.type = "number";
           control.step = "1";
+          control.inputMode = "numeric";
         } else if (["decimal", "numeric", "float", "double"].includes(dtype)) {
           control.type = "number";
           control.step = "any";
+          control.inputMode = "decimal";
         } else {
           control.type = "text";
         }
@@ -1202,14 +1224,14 @@
 
   els.ttForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    runStandaloneTimeTravel(els.ttTimestamp.value.trim()).catch((err) => {
+    withBusy(els.btnTtRun, () => runStandaloneTimeTravel(els.ttTimestamp.value.trim())).catch((err) => {
       if (!isAbortError(err)) announce(err.message, "error");
     });
   });
 
   els.btnTtNow.addEventListener("click", () => {
     els.ttTimestamp.value = "";
-    runStandaloneTimeTravel("").catch((err) => {
+    withBusy(els.btnTtNow, () => runStandaloneTimeTravel("")).catch((err) => {
       if (!isAbortError(err)) announce(err.message, "error");
     });
   });

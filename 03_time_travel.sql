@@ -111,12 +111,12 @@ BEGIN
 
   SELECT
     GROUP_CONCAT(
-      CONCAT('\'', REPLACE(COLUMN_NAME, '\'', '\'\''), '\', NEW.`', REPLACE(COLUMN_NAME, '`', '``'), '`')
+      CONCAT('\'', REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\'), '\'', '\'\''), '\', NEW.`', REPLACE(COLUMN_NAME, '`', '``'), '`')
       ORDER BY ORDINAL_POSITION ASC
       SEPARATOR ', '
     ),
     GROUP_CONCAT(
-      CONCAT('\'', REPLACE(COLUMN_NAME, '\'', '\'\''), '\', OLD.`', REPLACE(COLUMN_NAME, '`', '``'), '`')
+      CONCAT('\'', REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\'), '\'', '\'\''), '\', OLD.`', REPLACE(COLUMN_NAME, '`', '``'), '`')
       ORDER BY ORDINAL_POSITION ASC
       SEPARATOR ', '
     )
@@ -128,8 +128,8 @@ BEGIN
   SET v_safe_db  = CONCAT('`', REPLACE(p_db_name, '`', '``'), '`');
   SET v_safe_tbl = CONCAT('`', REPLACE(p_table_name, '`', '``'), '`');
   SET v_safe_pk  = CONCAT('`', REPLACE(v_pk_col, '`', '``'), '`');
-  SET v_db_lit   = CONCAT('\'', REPLACE(p_db_name, '\'', '\'\''), '\'');
-  SET v_tbl_lit  = CONCAT('\'', REPLACE(p_table_name, '\'', '\'\''), '\'');
+  SET v_db_lit   = CONCAT('\'', REPLACE(REPLACE(p_db_name, '\\', '\\\\'), '\'', '\'\''), '\'');
+  SET v_tbl_lit  = CONCAT('\'', REPLACE(REPLACE(p_table_name, '\\', '\\\\'), '\'', '\'\''), '\'');
 
   IF CHAR_LENGTH(p_table_name) <= 54 THEN
     SET v_trg_suffix = p_table_name;
@@ -239,7 +239,7 @@ BEGIN
       CONCAT(
         '`', REPLACE(COLUMN_NAME, '`', '``'), '` ',
         COLUMN_TYPE,
-        ' PATH ''$."', REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\'), '"', '\\"'), '"'' NULL ON EMPTY NULL ON ERROR'
+        ' PATH ''$."', REPLACE(REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\\\\\'), '"', '\\\\"'), '\'', '\'\''), '"'' NULL ON EMPTY NULL ON ERROR'
       )
       ORDER BY ORDINAL_POSITION ASC
       SEPARATOR ', '

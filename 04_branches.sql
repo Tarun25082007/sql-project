@@ -363,6 +363,7 @@ CREATE PROCEDURE sp_branch_insert(
   IN p_values     TEXT,
   IN p_acted_by   VARCHAR(120)
 )
+SQL SECURITY INVOKER
 BEGIN
   DECLARE v_db_name VARCHAR(64);
   DECLARE v_table_name VARCHAR(64);
@@ -449,7 +450,7 @@ BEGIN
 
   SELECT
     GROUP_CONCAT(
-      CONCAT('\'', REPLACE(COLUMN_NAME, '\'', '\'\''), '\', `', REPLACE(COLUMN_NAME, '`', '``'), '`')
+      CONCAT('\'', REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\'), '\'', '\'\''), '\', `', REPLACE(COLUMN_NAME, '`', '``'), '`')
       ORDER BY ORDINAL_POSITION ASC
       SEPARATOR ', '
     )
@@ -549,6 +550,7 @@ CREATE PROCEDURE sp_branch_update(
   IN p_set_clause TEXT,
   IN p_acted_by   VARCHAR(120)
 )
+SQL SECURITY INVOKER
 BEGIN
   DECLARE v_db_name VARCHAR(64);
   DECLARE v_table_name VARCHAR(64);
@@ -672,13 +674,13 @@ BEGIN
       CONCAT(
         '`', REPLACE(COLUMN_NAME, '`', '``'), '` ',
         COLUMN_TYPE,
-        ' PATH ''$."', REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\'), '"', '\\"'), '"'' NULL ON EMPTY NULL ON ERROR'
+        ' PATH ''$."', REPLACE(REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\\\\\'), '"', '\\\\"'), '\'', '\'\''), '"'' NULL ON EMPTY NULL ON ERROR'
       )
       ORDER BY ORDINAL_POSITION ASC
       SEPARATOR ', '
     ),
     GROUP_CONCAT(
-      CONCAT('\'', REPLACE(COLUMN_NAME, '\'', '\'\''), '\', `', REPLACE(COLUMN_NAME, '`', '``'), '`')
+      CONCAT('\'', REPLACE(REPLACE(COLUMN_NAME, '\\', '\\\\'), '\'', '\'\''), '\', `', REPLACE(COLUMN_NAME, '`', '``'), '`')
       ORDER BY ORDINAL_POSITION ASC
       SEPARATOR ', '
     )

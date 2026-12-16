@@ -70,10 +70,13 @@ class TemporalApiIntegrationTests(unittest.TestCase):
                 resp_headers = {k.lower(): v for k, v in resp.headers.items()}
                 return resp.status, (json.loads(raw) if raw and "application/json" in ctype else raw), resp_headers
         except urllib.error.HTTPError as err:
-            raw = err.read().decode("utf-8")
             resp_headers = {k.lower(): v for k, v in err.headers.items()}
             try:
-                parsed = json.loads(raw)
+                raw = err.read().decode("utf-8")
+            except (ConnectionResetError, BrokenPipeError):
+                raw = ""
+            try:
+                parsed = json.loads(raw) if raw else ""
             except json.JSONDecodeError:
                 parsed = raw
             return err.code, parsed, resp_headers
@@ -819,6 +822,38 @@ class TemporalApiIntegrationTests(unittest.TestCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertNotIn("Traceback", proc.stderr)
+
+        # 5. Block DNS rebinding (Host != loopback) on GET and POST, and enforce API_TOKEN when set
+        code, _, _ = self._req(
+            "GET",
+            "/api/databases",
+            extra_headers={"Host": "evil.example:8000"},
+        )
+        self.assertEqual(code, 403)
+        code, _, _ = self._req(
+            "POST",
+            "/api/rows",
+            body={"db_name": "rx_audit_db"},
+            extra_headers={"Host": "evil.example:8000", "Origin": "http://evil.example:8000"},
+        )
+        self.assertEqual(code, 403)
+
+        orig_token = os.environ.get("API_TOKEN")
+        try:
+            os.environ["API_TOKEN"] = "ut_secret_token_123"
+            code, _, _ = self._req("GET", "/api/databases")
+            self.assertEqual(code, 403)
+            code, _, _ = self._req(
+                "GET",
+                "/api/databases",
+                extra_headers={"Authorization": "Bearer ut_secret_token_123"},
+            )
+            self.assertEqual(code, 200)
+        finally:
+            if orig_token is None:
+                os.environ.pop("API_TOKEN", None)
+            else:
+                os.environ["API_TOKEN"] = orig_token
 
 
 if __name__ == "__main__":

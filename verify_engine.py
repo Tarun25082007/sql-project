@@ -169,6 +169,14 @@ def main() -> int:
             ) ENGINE=InnoDB
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE demo_inventory_db.special_ident_tbl (
+              id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+              `col\\a'b` VARCHAR(64) NOT NULL
+            ) ENGINE=InnoDB
+            """
+        )
         all_passed &= report("Create demo databases rx_audit_db & demo_inventory_db", True)
 
         # 3. Attach triggers via attach_table.py (positive & negative cases)
@@ -184,6 +192,15 @@ def main() -> int:
             "Attach triggers to >54-char table name",
             run_attach("demo_inventory_db", long_tbl, expect_ok=True),
         )
+        special_attached = run_attach("demo_inventory_db", "special_ident_tbl", expect_ok=True)
+        if special_attached:
+            cur.execute("INSERT INTO demo_inventory_db.special_ident_tbl (`col\\a'b`) VALUES ('ok_val')")
+            cur.callproc("temporal.sp_as_of", ("demo_inventory_db", "special_ident_tbl", "main", None))
+            sp_rows = fetch_proc_dicts(cur)
+            special_ok = len(sp_rows) == 1 and sp_rows[0].get("col\\a'b") == "ok_val"
+        else:
+            special_ok = False
+        all_passed &= report("Attach & time-travel table with backslash+quote column name", special_ok)
         all_passed &= report(
             "Reject non-existent table cleanly",
             run_attach("demo_inventory_db", "does_not_exist", expect_ok=False),

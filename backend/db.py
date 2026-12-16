@@ -56,16 +56,23 @@ def get_pool() -> pooling.MySQLConnectionPool:
             load_dotenv()
             raw_size = _parse_int_env("DB_POOL_SIZE", 16)
             pool_size = min(max(raw_size, 2), 32)
-            _POOL = pooling.MySQLConnectionPool(
-                pool_name="temporal_pool",
-                pool_size=pool_size,
-                host=os.environ.get("DB_HOST", "localhost"),
-                port=_parse_int_env("DB_PORT", 3306),
-                user=os.environ.get("DB_USER", "root"),
-                password=os.environ.get("DB_PASSWORD", ""),
-                database="temporal",
-                autocommit=False,
-            )
+            pool_kwargs: dict[str, Any] = {
+                "pool_name": "temporal_pool",
+                "pool_size": pool_size,
+                "host": os.environ.get("DB_HOST", "localhost"),
+                "port": _parse_int_env("DB_PORT", 3306),
+                "user": os.environ.get("DB_USER", "root"),
+                "password": os.environ.get("DB_PASSWORD", ""),
+                "database": "temporal",
+                "autocommit": False,
+            }
+            ssl_ca = os.environ.get("DB_SSL_CA", "").strip()
+            if ssl_ca:
+                pool_kwargs["ssl_ca"] = ssl_ca
+                pool_kwargs["ssl_verify_cert"] = (
+                    os.environ.get("DB_SSL_VERIFY", "1").strip().lower() not in ("0", "false", "no")
+                )
+            _POOL = pooling.MySQLConnectionPool(**pool_kwargs)
     return _POOL
 
 
